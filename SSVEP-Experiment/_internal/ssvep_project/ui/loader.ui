@@ -1,0 +1,229 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>Loader</class>
+ <widget class="QWidget" name="Loader">
+  <property name="geometry">
+   <rect>
+    <x>0</x>
+    <y>0</y>
+    <width>850</width>
+    <height>565</height>
+   </rect>
+  </property>
+  <property name="windowTitle">
+   <string>数据加载器</string>
+  </property>
+  <layout class="QVBoxLayout" name="pageLayout">
+   <item>
+    <layout class="QHBoxLayout" name="sourceLayout">
+     <item>
+      <widget class="QLabel" name="sourceLabel">
+       <property name="text"><string>数据源</string></property>
+       <property name="buddy"><cstring>sourceCombo</cstring></property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QComboBox" name="sourceCombo">
+       <item><property name="text"><string>Neuracle Recorder</string></property></item>
+       <item><property name="text"><string>本地文件</string></property></item>
+      </widget>
+     </item>
+     <item>
+      <spacer name="sourceSpacer">
+       <property name="orientation"><enum>Qt::Horizontal</enum></property>
+      </spacer>
+     </item>
+     <item>
+      <widget class="QPushButton" name="playButton">
+       <property name="text"><string>连接并播放</string></property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="stopButton">
+       <property name="text"><string>断开</string></property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <widget class="QStackedWidget" name="sourceSettings">
+     <widget class="QWidget" name="recorderSettings">
+      <layout class="QGridLayout" name="recorderLayout">
+       <property name="leftMargin"><number>0</number></property>
+       <property name="rightMargin"><number>0</number></property>
+       <item row="0" column="0">
+        <widget class="QLabel" name="hostLabel">
+         <property name="text"><string>地址</string></property>
+         <property name="buddy"><cstring>hostEdit</cstring></property>
+        </widget>
+       </item>
+       <item row="0" column="1">
+        <widget class="QLineEdit" name="hostEdit">
+         <property name="text"><string>127.0.0.1</string></property>
+        </widget>
+       </item>
+       <item row="0" column="2">
+        <widget class="QLabel" name="portLabel">
+         <property name="text"><string>端口</string></property>
+         <property name="buddy"><cstring>portSpin</cstring></property>
+        </widget>
+       </item>
+       <item row="0" column="3">
+        <widget class="QSpinBox" name="portSpin">
+         <property name="minimum"><number>1</number></property>
+         <property name="maximum"><number>65535</number></property>
+         <property name="value"><number>8712</number></property>
+        </widget>
+       </item>
+       <item row="1" column="0">
+        <widget class="QLabel" name="channelsLabel">
+         <property name="text"><string>EEG 通道数</string></property>
+         <property name="buddy"><cstring>channelsSpin</cstring></property>
+        </widget>
+       </item>
+       <item row="1" column="1">
+        <widget class="QSpinBox" name="channelsSpin">
+         <property name="minimum"><number>1</number></property>
+         <property name="maximum"><number>256</number></property>
+         <property name="value"><number>8</number></property>
+        </widget>
+       </item>
+       <item row="1" column="2">
+        <widget class="QLabel" name="sampleRateLabel">
+         <property name="text"><string>采样率</string></property>
+         <property name="buddy"><cstring>sampleRateSpin</cstring></property>
+        </widget>
+       </item>
+       <item row="1" column="3">
+        <widget class="QSpinBox" name="sampleRateSpin">
+         <property name="suffix"><string> Hz</string></property>
+         <property name="minimum"><number>1</number></property>
+         <property name="maximum"><number>10000</number></property>
+         <property name="value"><number>250</number></property>
+        </widget>
+       </item>
+      </layout>
+     </widget>
+     <widget class="QWidget" name="fileSettings">
+      <layout class="QVBoxLayout" name="fileLayout">
+       <property name="leftMargin"><number>0</number></property>
+       <property name="rightMargin"><number>0</number></property>
+       <item>
+        <layout class="QHBoxLayout" name="filePickerLayout">
+         <item>
+          <widget class="QLineEdit" name="filePathEdit">
+           <property name="readOnly"><bool>true</bool></property>
+           <property name="placeholderText"><string>请选择 EEG 数据文件</string></property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QPushButton" name="chooseFileButton">
+           <property name="text"><string>选择文件…</string></property>
+          </widget>
+         </item>
+        </layout>
+       </item>
+       <item>
+        <layout class="QHBoxLayout" name="trialLayout">
+         <item>
+          <widget class="QLabel" name="targetLabel">
+           <property name="text"><string>目标</string></property>
+           <property name="buddy"><cstring>targetSpin</cstring></property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QSpinBox" name="targetSpin">
+           <property name="minimum"><number>1</number></property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QLabel" name="trialLabel">
+           <property name="text"><string>试次</string></property>
+           <property name="buddy"><cstring>trialSpin</cstring></property>
+          </widget>
+         </item>
+         <item>
+          <widget class="QSpinBox" name="trialSpin">
+           <property name="minimum"><number>1</number></property>
+          </widget>
+         </item>
+         <item>
+          <spacer name="trialSpacer">
+           <property name="orientation"><enum>Qt::Horizontal</enum></property>
+          </spacer>
+         </item>
+        </layout>
+       </item>
+      </layout>
+     </widget>
+    </widget>
+   </item>
+   <item>
+    <layout class="QHBoxLayout" name="displayLayout">
+     <item>
+      <widget class="QLabel" name="channelLabel">
+       <property name="text"><string>显示通道</string></property>
+       <property name="buddy"><cstring>channelCombo</cstring></property>
+      </widget>
+     </item>
+     <item><widget class="QComboBox" name="channelCombo"/></item>
+     <item>
+      <widget class="QLabel" name="statusLabel">
+       <property name="wordWrap"><bool>true</bool></property>
+       <property name="textFormat"><enum>Qt::PlainText</enum></property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <widget class="QScrollArea" name="waveformScroll">
+     <property name="frameShape"><enum>QFrame::NoFrame</enum></property>
+     <property name="horizontalScrollBarPolicy"><enum>Qt::ScrollBarAlwaysOff</enum></property>
+     <property name="widgetResizable"><bool>true</bool></property>
+     <widget class="QWidget" name="waveformArea">
+      <layout class="QVBoxLayout" name="waveformLayout">
+       <property name="leftMargin"><number>0</number></property>
+       <property name="topMargin"><number>0</number></property>
+       <property name="rightMargin"><number>0</number></property>
+       <property name="bottomMargin"><number>0</number></property>
+      </layout>
+     </widget>
+    </widget>
+   </item>
+   <item>
+    <widget class="QWidget" name="replayControls">
+     <layout class="QHBoxLayout" name="replayLayout">
+      <property name="leftMargin"><number>0</number></property>
+      <property name="rightMargin"><number>0</number></property>
+      <item>
+       <widget class="QSlider" name="positionSlider">
+        <property name="accessibleName"><string>回放进度</string></property>
+        <property name="maximum"><number>1000</number></property>
+        <property name="orientation"><enum>Qt::Horizontal</enum></property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QLabel" name="positionLabel">
+        <property name="text"><string>0.0 / 0.0 s</string></property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QCheckBox" name="loopCheckBox">
+        <property name="text"><string>循环播放</string></property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QComboBox" name="loopScopeCombo">
+        <property name="accessibleName"><string>循环范围</string></property>
+        <item><property name="text"><string>全部试次</string></property></item>
+        <item><property name="text"><string>当前试次</string></property></item>
+       </widget>
+      </item>
+     </layout>
+    </widget>
+   </item>
+  </layout>
+ </widget>
+ <resources/>
+ <connections/>
+</ui>

@@ -1,0 +1,161 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>Model</class>
+ <widget class="QWidget" name="Model">
+  <property name="geometry">
+   <rect>
+    <x>0</x>
+    <y>0</y>
+    <width>650</width>
+    <height>505</height>
+   </rect>
+  </property>
+  <property name="windowTitle">
+   <string>SSVEP 模型配置</string>
+  </property>
+  <layout class="QVBoxLayout" name="pageLayout">
+   <item>
+    <layout class="QHBoxLayout" name="sourceLayout">
+     <item>
+      <widget class="QPushButton" name="openLoaderButton">
+       <property name="text"><string>打开数据加载器</string></property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QLabel" name="sourceLabel">
+       <property name="text"><string>尚未加载 EEG 数据</string></property>
+       <property name="textFormat"><enum>Qt::PlainText</enum></property>
+       <property name="wordWrap"><bool>true</bool></property>
+       <property name="textInteractionFlags"><set>Qt::TextSelectableByMouse</set></property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <layout class="QFormLayout" name="settingsLayout">
+     <item row="0" column="0">
+      <widget class="QLabel" name="algorithmLabel">
+       <property name="text"><string>解码算法</string></property>
+       <property name="buddy"><cstring>algorithmCombo</cstring></property>
+      </widget>
+     </item>
+     <item row="0" column="1">
+      <widget class="QComboBox" name="algorithmCombo">
+       <property name="toolTip"><string>FBSCCA/SCCA 为子空间 CCA 及其滤波器组版本；FBCCA/CCA 为经典 CCA 及其滤波器组版本（Chen 2015）。</string></property>
+       <item><property name="text"><string>FBSCCA</string></property></item>
+       <item><property name="text"><string>FBCCA</string></property></item>
+       <item><property name="text"><string>SCCA</string></property></item>
+       <item><property name="text"><string>CCA</string></property></item>
+      </widget>
+     </item>
+     <item row="1" column="0">
+      <widget class="QLabel" name="frequenciesLabel">
+       <property name="text"><string>候选频率 (Hz)</string></property>
+       <property name="buddy"><cstring>frequenciesEdit</cstring></property>
+      </widget>
+     </item>
+     <item row="1" column="1">
+      <widget class="QLineEdit" name="frequenciesEdit">
+       <property name="toolTip"><string>用逗号或空格分隔频率。留空时使用数据记录中的候选频率或 SSVEPQT 默认频率。</string></property>
+      </widget>
+     </item>
+     <item row="2" column="0">
+      <widget class="QLabel" name="windowLabel">
+       <property name="text"><string>解码窗口</string></property>
+       <property name="buddy"><cstring>windowSpin</cstring></property>
+      </widget>
+     </item>
+     <item row="2" column="1">
+      <widget class="QDoubleSpinBox" name="windowSpin">
+       <property name="suffix"><string> s</string></property>
+       <property name="minimum"><double>0.25</double></property>
+       <property name="maximum"><double>5.0</double></property>
+       <property name="singleStep"><double>0.25</double></property>
+       <property name="value"><double>2.0</double></property>
+      </widget>
+     </item>
+     <item row="3" column="0">
+      <widget class="QLabel" name="thresholdLabel">
+       <property name="text"><string>分数阈值</string></property>
+       <property name="buddy"><cstring>thresholdSpin</cstring></property>
+      </widget>
+     </item>
+     <item row="3" column="1">
+      <widget class="QDoubleSpinBox" name="thresholdSpin">
+       <property name="maximum"><double>1.0</double></property>
+       <property name="singleStep"><double>0.05</double></property>
+       <property name="value"><double>0.4</double></property>
+      </widget>
+     </item>
+     <item row="4" column="0">
+      <widget class="QLabel" name="stableCountLabel">
+       <property name="text"><string>连续确认次数</string></property>
+       <property name="buddy"><cstring>stableCountSpin</cstring></property>
+      </widget>
+     </item>
+     <item row="4" column="1">
+      <widget class="QSpinBox" name="stableCountSpin">
+       <property name="toolTip"><string>同一频率连续在多少个新窗口中达到阈值后发送。</string></property>
+       <property name="minimum"><number>2</number></property>
+       <property name="maximum"><number>99</number></property>
+       <property name="value"><number>3</number></property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <layout class="QHBoxLayout" name="actionsLayout">
+     <item>
+      <widget class="QPushButton" name="loadModelButton">
+       <property name="text"><string>加载模型</string></property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="decodeButton">
+       <property name="text"><string>解码当前数据</string></property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QPushButton" name="continuousButton">
+       <property name="text"><string>开始连续解码</string></property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <layout class="QHBoxLayout" name="resultLayout">
+     <item>
+      <widget class="QLabel" name="resultLabel">
+       <property name="text"><string>识别结果 —</string></property>
+       <property name="textFormat"><enum>Qt::PlainText</enum></property>
+      </widget>
+     </item>
+     <item>
+      <widget class="QLabel" name="confirmedLabel">
+       <property name="text"><string>已发送 —</string></property>
+       <property name="textFormat"><enum>Qt::PlainText</enum></property>
+       <property name="alignment"><set>Qt::AlignRight|Qt::AlignVCenter</set></property>
+      </widget>
+     </item>
+    </layout>
+   </item>
+   <item>
+    <widget class="QTableWidget" name="scoresTable">
+     <property name="editTriggers"><set>QAbstractItemView::NoEditTriggers</set></property>
+     <property name="alternatingRowColors"><bool>true</bool></property>
+     <column><property name="text"><string>频率 (Hz)</string></property></column>
+     <column><property name="text"><string>相关分数</string></property></column>
+    </widget>
+   </item>
+   <item>
+    <widget class="QLabel" name="statusLabel">
+     <property name="text"><string>请选择数据，再加载模型。</string></property>
+     <property name="textFormat"><enum>Qt::PlainText</enum></property>
+     <property name="wordWrap"><bool>true</bool></property>
+    </widget>
+   </item>
+  </layout>
+ </widget>
+ <resources/>
+ <connections/>
+</ui>

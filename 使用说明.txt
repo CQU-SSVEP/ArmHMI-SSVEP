@@ -1,0 +1,18 @@
+ArmHMI + SSVEP portable package
+
+1. Extract this entire folder on the Windows computer.
+2. Connect the myCobot to USB and turn it on. Install the USB serial driver if
+   Windows does not detect a COM port.
+3. Double-click "启动机械臂SSVEP控制.cmd".
+4. In ArmHMI, choose "SSVEP UDP 5000" on the waveform control page and click
+   "连接并启用".
+5. In the SSVEP sender window, configure EEG acquisition and the model. The
+   default frequency mappings are 9.25 Hz forward, 11.25 Hz back, 13.25 Hz
+   left, and 12.25 Hz right. Start sending only when ready to control the arm.
+6. Use the ArmHMI disconnect button to end the session.
+
+The package includes the SSVEP application, Python runtime, analysis libraries,
+offline sample data, sender configuration, and the integrated ArmHMI v7 app.
+The robot, its power supply, and any EEG acquisition device are not included.
+This is a Windows x64 package. A network connection is not required to install
+software after extraction.

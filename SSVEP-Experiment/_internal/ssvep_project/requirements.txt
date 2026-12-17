@@ -1,0 +1,16 @@
+# Verified in the Windows Conda work environment with Python 3.11.
+
+# Qt interface, plotting, TCP/UDP, and serial communication
+PySide6==6.12.0
+pyqtgraph==0.14.0
+
+# EEG file formats, signal processing, and analysis plots
+h5py==3.16.0
+matplotlib==3.11.2
+mne==1.13.2
+numpy==2.4.6
+pymatreader==1.3.2
+scipy==1.17.1
+
+# Local Panda simulation and interactive viewer
+mujoco==4.1.0
