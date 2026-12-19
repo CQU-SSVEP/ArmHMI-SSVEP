@@ -3,24 +3,17 @@ from copy import deepcopy
 from pathlib import Path
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
     QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QMessageBox,
-    QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
 from .components import NAMES, validate_presentation
 from .modules import Registry
 from .plans import SAMPLES, set_sources, sources, uses_confirmation, validate
-
-
-def button(text, callback, primary=False):
-    b = QPushButton(text)
-    if not primary:
-        b.setObjectName("secondary")
-    b.setAutoDefault(False)
-    b.clicked.connect(callback)
-    return b
+from .style import GREEN, INK, MUTED, button, divider, label
 
 
 def decimal(low, high, value, step=.1):
@@ -37,15 +30,13 @@ class ComponentEditor(QDialog):
     def __init__(self, config, parent=None):
         super().__init__(parent)
         self.config = deepcopy(config)
-        self.setWindowTitle("组件与刺激   /   每个试次")
-        self.resize(690, 535)
+        self.setWindowTitle("组件与刺激")
+        self.resize(744, 586)
         main = QVBoxLayout(self)
-        main.setContentsMargins(20, 18, 20, 18)
+        main.setContentsMargins(24, 20, 24, 20)
         main.setSpacing(12)
-        self.setStyleSheet("QDialog {background:#f3f7fc;} QTableWidget {background:white; "
-                           "border:1px solid #d4dfeb;} QHeaderView::section {background:#e1ebf8; "
-                           "border:none; padding:7px; color:#21466c;}")
-        main.addWidget(QLabel("准备组件    →    目标提示    →    刺激与反馈    →    疲劳评分    →    休息"))
+        main.addWidget(label("组件与刺激", 21, INK, True))
+        main.addWidget(label("准备组件    →    目标提示    →    刺激与反馈    →    疲劳评分    →    休息", 13, MUTED))
         self.table = QTableWidget(0, 3)
         self.table.setHorizontalHeaderLabels(["准备组件", "时长 / s", "内容"])
         self.table.horizontalHeader().setStretchLastSection(True)
@@ -61,39 +52,47 @@ class ComponentEditor(QDialog):
             self.insert(item)
         tools = QHBoxLayout()
         for kind, name in NAMES.items():
-            tools.addWidget(button("＋ " + name, lambda checked=False, k=kind: self.insert({"kind": k})))
+            tools.addWidget(button(name, lambda checked=False, k=kind: self.insert({"kind": k}), symbol="plus"))
         tools.addStretch()
         tools.addWidget(button("上移", lambda: self.move(-1)))
         tools.addWidget(button("下移", lambda: self.move(1)))
         tools.addWidget(button("删除", lambda: self.table.removeRow(self.table.currentRow())))
         main.addLayout(tools)
+        main.addWidget(divider())
         self.rating = decimal(0, 120, config.get("rating_s", 0), 1)
         self.rating.setSpecialValueText("关闭")
         self.columns = QSpinBox()
         self.columns.setRange(1, 12)
         self.columns.setValue(config.get("columns", 4))
         self.contrast = decimal(0, 1, config.get("contrast", .6), .05)
-        row = QHBoxLayout()
-        for title, field in (("评分限时 / s", self.rating), ("目标列数", self.columns),
-                             ("对比度", self.contrast)):
-            row.addWidget(QLabel(title))
-            row.addWidget(field, 1)
-        main.addLayout(row)
-        row = QHBoxLayout()
         self.every = QSpinBox()
         self.every.setRange(0, 9999)
         self.every.setSpecialValueText("仅末次")
         self.every.setValue(config.get("rating_every", 1))
         self.phase_step = decimal(-360, 360, config.get("phase_step_deg", 0), 45)
         self.phase_step.setSuffix("°")
-        row.addWidget(QLabel("每隔多少试次评分"))
-        row.addWidget(self.every, 1)
-        row.addWidget(QLabel("相邻目标相位差"))
-        row.addWidget(self.phase_step, 1)
-        main.addLayout(row)
-        main.addWidget(QLabel("评分限时设为 0 即关闭。启用后末次也会评分。按 1～5 作答，超时记为未回答。"))
+        fields = QHBoxLayout()
+        fields.setSpacing(24)
+        for title, items in (
+            ("疲劳评分", [("作答限时 / s", self.rating), ("间隔试次", self.every)]),
+            ("刺激设置", [("目标列数", self.columns), ("对比度", self.contrast), ("相邻相位差", self.phase_step)]),
+        ):
+            group = QFormLayout()
+            group.setHorizontalSpacing(16)
+            group.setVerticalSpacing(8)
+            group.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+            group.addRow(label(title, 15, INK, True))
+            for key, field in items:
+                group.addRow(key, field)
+            if title == "疲劳评分":
+                hint = label("限时为 0 时关闭。按 1–5 评分，超时记为未回答。启用后末次也会评分。", 12, MUTED)
+                hint.setWordWrap(True)
+                group.addRow(hint)
+            fields.addLayout(group, 1)
+        main.addLayout(fields)
+        main.addWidget(divider())
         footer = QHBoxLayout()
-        footer.addWidget(QLabel("闪烁需在被试屏幕设置中单独开启。"))
+        footer.addWidget(label("闪烁需在被试屏幕设置中单独开启。", 13, MUTED))
         footer.addStretch()
         footer.addWidget(button("取消", self.reject))
         footer.addWidget(button("应用设置", self.apply, True))
@@ -147,20 +146,18 @@ class ComponentEditor(QDialog):
 class PlanEditor(QDialog):
     def __init__(self, plan, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("实验方案   /   离线回放")
-        self.resize(920, 578)
+        self.setWindowTitle("实验方案")
+        self.resize(924, 590)
         self.plan = deepcopy(plan)
         self.items = deepcopy(sources(plan))
-        self.setStyleSheet("QDialog {background:#f3f7fc;} QListWidget {background:white; "
-                           "border:1px solid #d4dfeb; border-radius:6px; padding:5px;} "
-                           "QListWidget::item {padding:9px 7px;} QListWidget::item:selected "
-                           "{color:#174db1; background:#e5efff; border-radius:4px;}")
         main = QVBoxLayout(self)
-        main.setContentsMargins(21, 18, 21, 18)
+        main.setContentsMargins(24, 20, 24, 20)
         main.setSpacing(15)
         self.name = QLineEdit(plan["name"])
         row = QHBoxLayout()
-        row.addWidget(QLabel("方案名称"))
+        row.addWidget(label("实验方案", 21, INK, True))
+        row.addSpacing(18)
+        row.addWidget(label("名称", 13, MUTED))
         row.addWidget(self.name, 1)
         main.addLayout(row)
         cols = QHBoxLayout()
@@ -173,7 +170,7 @@ class PlanEditor(QDialog):
         left = QVBoxLayout(a)
         left.setContentsMargins(15, 14, 15, 15)
         left.setSpacing(10)
-        self.count = QLabel()
+        self.count = label("", 16, INK, True)
         left.addWidget(self.count)
         self.listing = QListWidget()
         left.addWidget(self.listing, 1)
@@ -183,6 +180,8 @@ class PlanEditor(QDialog):
         tools.addWidget(button("复制", self.duplicate))
         tools.addWidget(button("移除", self.remove))
         left.addLayout(tools)
+        left.addWidget(divider())
+        left.addWidget(label("回放样本", 14, INK, True))
         self.file = QComboBox()
         self.file.setMinimumWidth(195)
         self.file.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -197,15 +196,18 @@ class PlanEditor(QDialog):
         source.addWidget(self.source_index)
         left.addLayout(source)
         add = QHBoxLayout()
+        add.addStretch()
         add.addWidget(button("替换所选", self.replace))
-        add.addWidget(button("＋ 添加试次", self.append))
+        add.addWidget(button("添加试次", self.append, symbol="plus"))
         left.addLayout(add)
         self.listing.currentRowChanged.connect(self.select)
         self.refresh(0)
 
         options = QFormLayout(b)
         options.setContentsMargins(16, 14, 16, 12)
-        options.setVerticalSpacing(11)
+        options.setVerticalSpacing(8)
+        options.setHorizontalSpacing(16)
+        options.addRow(label("运行参数", 16, INK, True))
         options.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         cfg = (plan["paradigm"] or {}).get("config", {})
         self.config = deepcopy(cfg)
@@ -235,11 +237,12 @@ class PlanEditor(QDialog):
                             ("得分阈值", self.threshold), ("确认窗数", self.repeats)]:
             options.addRow(name, field)
         self.components = button("组件与刺激…", self.edit_components)
+        self.components.setObjectName("panelAction")
         options.addRow(self.components)
         self.mode.currentIndexChanged.connect(self.enable_timing)
         self.enable_timing()
         footer = QHBoxLayout()
-        footer.addWidget(QLabel("应用后可在主界面选择算法、反馈并另存方案。"))
+        footer.addWidget(label("应用后可在侧栏选择算法、反馈并另存方案。", 13, MUTED))
         footer.addStretch()
         footer.addWidget(button("取消", self.reject))
         footer.addWidget(button("应用方案", self.apply, True))
@@ -284,7 +287,7 @@ class PlanEditor(QDialog):
             self.add_path(Path(path))
 
     def refresh(self, row):
-        self.count.setText(f"试次顺序    /    {len(self.items)} 项")
+        self.count.setText(f"试次顺序  ·  {len(self.items)} 项")
         self.listing.clear()
         for number, item in enumerate(self.items, 1):
             self.listing.addItem(f"{number:02d}      {Path(item['file']).name}     ·     试次 {item['trial']}")
@@ -348,19 +351,20 @@ class PlanEditor(QDialog):
 
 def show_history(session, parent):
     dialog = QDialog(parent)
-    dialog.setWindowTitle("试次记录  /  原始信号区间为左闭右开")
-    dialog.resize(950, min(600, 140+len(session.attempts)*42))
-    dialog.setStyleSheet("QDialog {background:#f3f7fc;} QTableWidget {background:white; "
-                         "border:1px solid #d9e3ee; alternate-background-color:#f6f9fd;}"
-                         "QHeaderView::section {background:#e1ebf8; color:#21466c; "
-                         "border:none; padding:8px; font-weight:600;}")
+    dialog.setWindowTitle("试次记录")
+    dialog.resize(932, min(590, 188+len(session.attempts)*40))
     layout = QVBoxLayout(dialog)
-    layout.setContentsMargins(18, 12, 18, 18)
-    title = QLabel(f"试次记录    /    {session.plan['name']}     ·     有效 {session.summary['valid_trials']} "
-                   f"/ {len(session.trials)}     ·     共 {len(session.attempts)} 次执行")
-    title.setStyleSheet("font-size:17px; font-weight:600; padding:6px 0;")
-    layout.addWidget(title)
-    columns = ["执行号", "计划试次", "第几次", "目标 / Hz", "状态", "判定 / Hz", "原始样本区间"]
+    layout.setContentsMargins(24, 20, 24, 18)
+    layout.setSpacing(14)
+    heading = QHBoxLayout()
+    heading.addWidget(label("试次记录", 21, INK, True))
+    heading.addSpacing(8)
+    heading.addWidget(label(session.plan["name"], 14, MUTED))
+    heading.addStretch()
+    heading.addWidget(label(f"有效 {session.summary['valid_trials']} / {len(session.trials)}"
+                            f"   ·   共 {len(session.attempts)} 次执行", 13, MUTED))
+    layout.addLayout(heading)
+    columns = ["执行号", "计划试次", "尝试次数", "目标 / Hz", "状态", "判定 / Hz", "原始样本区间"]
     if session.rating_duration:
         columns.append("疲劳评分")
     table = QTableWidget(len(session.attempts), len(columns))
@@ -385,8 +389,14 @@ def show_history(session, parent):
         for j, value in enumerate(values):
             cell = QTableWidgetItem(str(value) if value is not None else "—")
             cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            if j == 4:
+                cell.setForeground(QColor(GREEN if item["valid"] else "#a44b23"))
             table.setItem(i, j, cell)
     layout.addWidget(table)
-    layout.addWidget(QLabel("原始区间含起点、不含终点。重新回放 session.h5 时，按执行号选择记录。"))
+    footer = QHBoxLayout()
+    footer.addWidget(label("样本区间含起点、不含终点。重新回放时按执行号选择记录。", 13, MUTED))
+    footer.addStretch()
+    footer.addWidget(button("完成", dialog.accept, True))
+    layout.addLayout(footer)
     dialog.exec()
     dialog.deleteLater()

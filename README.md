@@ -4,6 +4,8 @@
 
 ## 新版实验底座 · SSVEP 离线闭环
 
+![离线控制台使用内置 S01 样本确认 13.25 Hz](docs/console.png)
+
 已配置独立环境的开发机上，双击 [启动离线闭环.cmd](启动离线闭环.cmd)，选择“SSVEP 被试呈现与评分”，点击“开始实验”。默认使用独立静态窗口，可在“被试屏幕”选屏、全屏或只看操作台。按 Esc 暂停，继续时重做本试次。结束后点“试次记录”复查。此入口仅回放文件，不连接采集设备或机械臂。
 
 首次安装、无界面运行和复查记录见[离线实验说明](SSVEP-Experiment/_internal/ssvep_project/bci/README.md)。另见[架构与模块接入](ARCHITECTURE.md)和[需求与验收场景](REQUIREMENTS.md)。

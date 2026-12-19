@@ -6,6 +6,10 @@ from unittest.mock import patch
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QScrollArea
+
 from tests.qt_case import QtCase
 
 from bci.app import Console
@@ -15,6 +19,44 @@ from bci.plan_editor import PlanEditor
 
 
 class ConsoleTest(QtCase):
+
+    def test_feedback_switch_handles_mouse_and_keyboard(self):
+        with TemporaryDirectory() as tmp:
+            ui = Console(read_plan(), Path(tmp), headless=True, fast=True)
+            self.addCleanup(ui.close)
+            ui.show()
+            self.app.processEvents()
+            box = next(c for c in ui.checks if c.property("module") == "audio_cue")
+            self.assertTrue(box.isChecked())
+            QTest.mouseClick(box, Qt.MouseButton.LeftButton)
+            self.assertFalse(box.isChecked())
+            self.assertEqual([entry["id"] for entry in ui.current_plan()["feedback"]], ["target_highlight"])
+            QTest.keyClick(box, Qt.Key.Key_Space)
+            self.assertTrue(box.isChecked())
+            self.assertEqual(len(ui.current_plan()["feedback"]), 2)
+
+    def test_compact_layout_keeps_controls_visible(self):
+        with TemporaryDirectory() as tmp:
+            ui = Console(read_plan(), Path(tmp), headless=True, fast=True)
+            self.addCleanup(ui.close)
+            ui.show()
+            for size in ((1216, 768), (1024, 600)):
+                ui.resize(*size)
+                self.app.processEvents()
+                for area in ui.findChildren(QScrollArea):
+                    self.assertEqual(area.horizontalScrollBar().maximum(), 0)
+                for control in (ui.button, ui.chooser, ui.targets, ui.wave, ui.display_button):
+                    self.assertTrue(control.isVisible())
+                    self.assertFalse(control.visibleRegion().isEmpty())
+            self.assertEqual(ui.title.text(), ui.plan["name"])
+            self.assertFalse(ui.pause_button.isVisible())
+            ui.button.click()
+            ui.timer.stop()
+            self.assertTrue(ui.pause_button.isVisible())
+            self.assertTrue(ui.redo_button.isVisible())
+            self.assertFalse(ui.display_button.isEnabled())
+            ui.button.click()
+            self.assertTrue(ui.display_button.isEnabled())
 
     def test_discovered_paradigm_and_algorithm_keep_independent_config(self):
         registry = Registry()
