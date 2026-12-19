@@ -7,12 +7,14 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from .components import validate_presentation
+from .devices.sources import source_kind, validate_source
 from .modules import ROOT
 
 DEFAULT_PLAN = ROOT / "examples/ssvep/experiment.json"
 DEMO_PLAN = DEFAULT_PLAN.with_name("three_targets.json")
 PRESENTATION_PLAN = DEFAULT_PLAN.with_name("presentation.json")
-BUILTIN_PLANS = (DEFAULT_PLAN, DEMO_PLAN, PRESENTATION_PLAN)
+SIMULATED_PLAN = ROOT / "algorithms/channel_rms/example.json"
+BUILTIN_PLANS = (DEFAULT_PLAN, DEMO_PLAN, PRESENTATION_PLAN, SIMULATED_PLAN)
 SAMPLES = ROOT.parent / "data/ssvep/Nakanishi2015_S01_by_target"
 
 
@@ -55,17 +57,16 @@ def validate(plan, registry=None):
     if len(items) > 1 and not plan["paradigm"]:
         raise ValueError("多试次方案需要选择范式")
     for idx, item in enumerate(items, 1):
-        if not Path(item["file"]).is_file():
-            raise ValueError(f"第 {idx} 项找不到文件 {item['file']}")
-        if type(item["trial"]) is not int or item["trial"] < 1:
-            raise ValueError(f"第 {idx} 项试次编号无效")
-        if Path(item["file"]).parent == SAMPLES and item["trial"] > 15:
-            raise ValueError(f"第 {idx} 项内置样本只有 15 个试次")
+        try:
+            validate_source(item, SAMPLES)
+        except ValueError as exc:
+            raise ValueError(f"第 {idx} 项{exc}") from exc
     for key in ("window_s", "step_s"):
         if not math.isfinite(plan[key]) or plan[key] <= 0:
             raise ValueError("窗长与步长必须为正数")
     if not isinstance(plan["feedback"], list):
         raise ValueError("反馈应为列表")
+    simulated = any(source_kind(item) == "simulated" for item in items)
     for kind, entries in (("paradigms", [plan["paradigm"]]), ("algorithms", [plan["algorithm"]]),
                           ("feedback", plan["feedback"])):
         seen = set()
@@ -79,6 +80,8 @@ def validate(plan, registry=None):
             seen.add(entry["id"])
             if registry and (kind, entry["id"]) not in registry.entries:
                 raise ValueError(f"未找到模块 {kind}/{entry['id']}")
+            if simulated and registry and registry.requires_frequencies(kind, entry["id"]):
+                raise ValueError(f"模拟信号没有候选频率，请更换模块 {entry['id']} 或选择多通道模拟方案")
     if plan["paradigm"] and plan["paradigm"]["id"] == "ssvep_selection":
         validate_presentation(plan["paradigm"].get("config", {}))
     if uses_confirmation(plan["algorithm"]):
@@ -92,6 +95,8 @@ def read_plan(path=DEFAULT_PLAN):
     data = json.loads(path.read_text(encoding="utf-8-sig"))
     try:
         for item in sources(data):
+            if source_kind(item) != "file":
+                continue
             name = item["file"]
             if name.startswith("@samples/"):
                 item["file"] = str(SAMPLES / Path(name).name)
@@ -108,6 +113,8 @@ def save_plan(plan, path):
     validate(plan)
     saved = deepcopy(plan)
     for item in sources(saved):
+        if source_kind(item) != "file":
+            continue
         file = Path(item["file"])
         if file.parent == SAMPLES:
             item["file"] = "@samples/" + file.name

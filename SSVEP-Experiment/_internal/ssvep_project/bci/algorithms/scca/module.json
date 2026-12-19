@@ -1,1 +1,1 @@
-{"id":"scca","name":"SCCA","version":"1.0.0"}
+{"id":"scca","name":"SCCA","version":"1.0.0","output":"frequency","requires_frequencies":true}

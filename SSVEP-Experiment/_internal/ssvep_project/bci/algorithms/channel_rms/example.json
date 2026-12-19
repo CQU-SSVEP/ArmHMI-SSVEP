@@ -1,0 +1,24 @@
+{
+  "name": "模拟信号 · 多通道输出",
+  "source": {
+    "kind": "simulated",
+    "rate": 256,
+    "channels": 4,
+    "duration_s": 6,
+    "seed": 42,
+    "trial": 1
+  },
+  "paradigm": null,
+  "window_s": 0.5,
+  "step_s": 0.25,
+  "algorithm": {
+    "id": "channel_rms",
+    "config": {}
+  },
+  "feedback": [
+    {
+      "id": "value_summary",
+      "config": {}
+    }
+  ]
+}

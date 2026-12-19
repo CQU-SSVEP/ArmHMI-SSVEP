@@ -1,1 +1,1 @@
-{"id":"ssvep_selection","name":"SSVEP 单次选择","version":"1.1.0"}
+{"id":"ssvep_selection","name":"SSVEP 单次选择","version":"1.1.0","requires_frequencies":true}

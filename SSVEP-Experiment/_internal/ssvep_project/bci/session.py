@@ -1,13 +1,15 @@
-"""Single-writer replay state machine. Only advance() releases elapsed samples."""
+"""Single-writer offline state machine. Only advance() releases elapsed samples."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from copy import deepcopy
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from pathlib import Path
 from time import perf_counter
 
+import numpy as np
+
 from . import __version__
-from .devices.replay import load_trial
+from .devices.sources import open_source, source_kind
 from .modules import Prediction, Registry
 from .plans import DEFAULT_PLAN, read_plan, sources, validate
 from .storage.record import Record
@@ -29,19 +31,19 @@ class Session:
         self.plan = deepcopy(plan)
         validate(self.plan, self.registry)
         self.sources = sources(self.plan)
-        self.trials = [load_trial(Path(item["file"]), item["trial"]) for item in self.sources]
-        info = self.trials[0].info
+        self.trials = [open_source(item) for item in self.sources]
+        self.info = info = self.trials[0].info
         self.rate = info.rate
         self.width = round(plan["window_s"] * self.rate)
         self.step = round(plan["step_s"] * self.rate)
         if self.width < 20 or self.step < 1:
             raise ValueError("请检查窗口长度和步长")
-        for number, replay in enumerate(self.trials, 1):
-            if replay.info != info:
-                raise ValueError(f"第 {number} 项采样率、通道或候选频率不一致")
-            if not 0 <= replay.onset < len(replay.samples):
+        for number, source in enumerate(self.trials, 1):
+            if source.info != info or source.dtype != self.trials[0].dtype:
+                raise ValueError(f"第 {number} 项采样率、通道、单位、模态、数据类型或候选频率不一致")
+            if not 0 <= source.onset < source.sample_count:
                 raise ValueError(f"第 {number} 项没有可回放的信号")
-            if plan["algorithm"] and replay.onset + self.width > len(replay.samples):
+            if plan["algorithm"] and source.onset + self.width > source.sample_count:
                 raise ValueError(f"第 {number} 项不足一个完整窗口")
 
         self.summary = None
@@ -67,9 +69,10 @@ class Session:
             self._begin()
             self.worker = stack.enter_context(ThreadPoolExecutor(max_workers=1)) if self.algorithm else None
             snapshot = dict(plan=self.plan, subject=subject, modules=self.versions, signal=asdict(info),
-                            onset=self.replay.onset, width=self.width, step=self.step,
+                            onset=self.onset, width=self.width, step=self.step,
+                            source_kinds=[source_kind(item) for item in self.sources],
                             version=__version__, mode="offline", external_output=False)
-            self.record = Record(Path(output), self.replay, snapshot)
+            self.record = Record(Path(output), self.source, snapshot)
             self.directory = self.record.directory
             self.resources = stack.pop_all()
         self._announce()
@@ -77,7 +80,7 @@ class Session:
     def _build(self, kind, entry):
         if not entry:
             return None
-        module = self.registry.create(kind, entry, self.trials[0].info)
+        module = self.registry.create(kind, entry, self.info)
         if hasattr(module, "close"):
             self.module_resources.callback(module.close)
         key = (kind, entry["id"])
@@ -92,13 +95,18 @@ class Session:
     def paused(self):
         return self.phase == "paused"
 
+    @property
+    def replay(self):
+        """Compatibility for callers inspecting a file trial."""
+        return self.source
+
     def _begin(self, source_start=0):
-        replay = self.trials[self.index]
+        self.source = self.trials[self.index]
         self.source_start = source_start
-        self.replay = replace(replay, samples=replay.samples[source_start:],
-                              onset=max(0, replay.onset - source_start))
-        self.total = len(self.replay.samples)
-        self.next_end = self.replay.onset + self.width
+        self.onset = max(0, self.source.onset - source_start)
+        self.total = self.source.sample_count - source_start
+        self.next_end = self.onset + self.width
+        self.trace = np.empty(self.total, dtype=self.source.dtype)
         self.position = self.clock = 0
         self.windows = []
         self.last_decision = None
@@ -120,7 +128,7 @@ class Session:
         self.algorithm = self._build("algorithms", spec)
 
     def _announce(self):
-        self._event("trial_start", phase=self.phase, target_hz=self.replay.target_hz,
+        self._event("trial_start", phase=self.phase, **self.source.annotations,
                     source_trial=self.sources[self.index]["trial"], source_start=self.source_start)
         if self.component:
             self._event("component", component=asdict(self.component))
@@ -166,7 +174,7 @@ class Session:
         self._retire()
         row = dict(**self.identity, start=self.offset, end=self.offset+self.position,
                    source_start=self.source_start, source_trial=self.sources[self.index]["trial"],
-                   onset=self.replay.onset, target_hz=self.replay.target_hz,
+                   onset=self.onset, **self.source.annotations,
                    status=status, valid=status == "complete" and not self.invalid,
                    invalid=self.invalid, decision=self.last_decision, windows=len(self.windows))
         if self.rating_duration and self.ask_rating:
@@ -185,7 +193,7 @@ class Session:
         if not self.paused:
             return
         start = 0 if self.paradigm else self.source_start + self.position
-        if start >= len(self.trials[self.index].samples):
+        if start >= self.source.sample_count:
             self.finish()
             return
         self._begin(start)
@@ -302,12 +310,18 @@ class Session:
             return []
         stop = min(self.clock-self.cue, self.total)
         if stop > self.position:
-            self.record.append(self.replay.samples[self.position:stop])
+            block = self.source.read(self.source_start + self.position, self.source_start + stop)
+            if block.shape != (stop - self.position, len(self.info.channels)):
+                raise ValueError("数据源返回的采样点数或通道数不符")
+            self.record.append(block)
+            self.trace[self.position:stop] = block[:, 0]
             self.position = stop
         events = self._accept() if self.pending and self.pending.done() else []
         if self.pending is None:
             if self.algorithm and self.phase == "running" and self.next_end <= self.position:
-                window = self.replay.samples[self.next_end-self.width:self.next_end].copy()
+                # Read only released samples. HDF5 slicing gives the worker an independent array.
+                end = self.offset + self.next_end
+                window = self.record.raw[end-self.width:end]
                 self.pending = self.worker.submit(infer, self.algorithm, window)
             elif self.position == self.total:
                 self._after_signal()

@@ -16,8 +16,8 @@ from tests.qt_case import QtCase
 
 from bci.app import Console
 from bci.modules import Registry
-from bci.plans import DEMO_PLAN, read_plan
-from bci.plan_editor import PlanEditor
+from bci.plans import DEMO_PLAN, SIMULATED_PLAN, read_plan
+from bci.plan_editor import PlanEditor, SimulationEditor
 
 
 class ConsoleTest(QtCase):
@@ -112,6 +112,48 @@ class ConsoleTest(QtCase):
             ui.save_to(path)
             ui.open_path(path)
             self.assertEqual(ui.current_plan(), plan)
+
+    def test_simulated_controls_round_trip_and_switch_to_file(self):
+        with TemporaryDirectory() as tmp:
+            plan = read_plan(SIMULATED_PLAN)
+            ui = Console(plan, Path(tmp), headless=True, fast=True, plan_path=SIMULATED_PLAN)
+            self.addCleanup(ui.close)
+            ui.show()
+            self.assertEqual(ui.current_plan(), plan)
+            dialog = PlanEditor(plan, ui)
+            self.assertEqual(dialog.source(), plan["source"])
+
+            def change(editor):
+                editor.fields["channels"].setValue(3)
+                editor.fields["duration_s"].setValue(2)
+                return True
+
+            with patch.object(SimulationEditor, "exec", change):
+                dialog.simulate()
+            dialog.apply()
+            ui.load(dialog.plan, dirty=True)
+            path = Path(tmp) / "custom.json"
+            ui.save_to(path)
+            self.assertEqual(read_plan(path)["source"]["channels"], 3)
+            self.assertFalse(ui.display_button.isEnabled())
+            ui.button.click()
+            self.complete(ui)
+            self.assertEqual(len(ui.values.value), 3)
+            self.assertEqual(ui.session.summary["samples"], 512)
+            self.assertTrue(ui.unit.isHidden())
+            self.assertTrue(ui.targets.isHidden())
+            self.assertFalse(ui.values.isHidden())
+            self.assertNotIn("Hz", ui.prediction_header.text())
+            self.assertIn("维", ui.result_info.text())
+            file = read_plan()["source"]["file"]
+            ui.files.setCurrentIndex(ui.files.findData(file))
+            self.assertEqual(ui.current_plan()["source"], dict(file=file, trial=1))
+            ui.button.click()
+            self.complete(ui)
+            self.assertEqual(len(ui.values.value), 8)
+            self.assertEqual(ui.session.summary["samples"], 1114)
+            ui.open_path(path)
+            self.assertEqual(ui.current_plan(), dialog.plan)
 
     def test_stop_switch_replay(self):
         with TemporaryDirectory() as tmp:
