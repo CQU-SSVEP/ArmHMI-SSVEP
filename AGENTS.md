@@ -17,6 +17,25 @@
 - Report the tested path, revision, interpreter, devices and results. Release
   updates are separate maintainer tasks limited to tested stable versions.
 
+## Development Workflow
+
+Follow the [README workflow](README.md#开发流程) for every change, including
+documentation. Never commit or push directly to `main`.
+
+1. Check `git status` and preserve existing work. For a new task, run
+   `git fetch origin main`, then create a personal branch from the fetched
+   commit, e.g. `git switch --no-track -c lin/mi-cues origin/main`.
+2. Develop and test on that branch. Use imperative commit subjects. Exclude
+   environments, private data, local paths and run artifacts.
+3. Push the personal branch and open a PR targeting `main`. Include test
+   results, replay evidence and relevant screenshots. Push fixes to the same
+   branch to update the PR.
+4. PR submission alone does not authorize execution. Obtain maintainer
+   authorization for AI review and trial runs. Record the tested commit and
+   results. If the PR changes, repeat both checks on the new head.
+5. Merge through GitHub only with maintainer authorization and passing checks
+   on the exact PR head. Merging never deploys to the acquisition PC.
+
 ## Project Structure
 
 In `SSVEP-Experiment/_internal/ssvep_project/`, read
@@ -51,11 +70,3 @@ Use Python 3.12. Set `$py` and `$out` per the guide and run from source.
 Check exit codes, snapshot module IDs, window ranges and feedback events.
 FBSCCA confirms 13.25 Hz on window three by default.
 No coverage threshold is configured.
-
-## Commits and Pull Requests
-
-Use imperative subjects. Submit a PR with replay evidence and relevant
-screenshots. Exclude environments, private data, local paths and run artifacts.
-PR submission does not authorize execution. Merge only after human-authorized
-AI review and trial runs pass on the proposed revision.
-Merging never deploys to the acquisition PC.
