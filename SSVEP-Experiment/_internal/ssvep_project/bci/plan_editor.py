@@ -240,12 +240,15 @@ class PlanEditor(QDialog):
         options.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         cfg = (plan["paradigm"] or {}).get("config", {})
         self.config = deepcopy(cfg)
-        self.confirmation = uses_confirmation(plan["algorithm"])
+        self.registry = getattr(parent, "registry", None) or Registry()
+        # Keep the v0.4 shortcut only for modules without a parameter declaration.
+        key = (plan["algorithm"] or {}).get("id")
+        declared = self.registry.entries.get(("algorithms", key), {}).get("parameters", {})
+        self.confirmation = uses_confirmation(plan["algorithm"]) and not declared
         alg = plan["algorithm"].get("config", {}) if self.confirmation else {}
         self.active_id = (plan["paradigm"] or {}).get("id")
         self.configs = {}
         self.mode = QComboBox()
-        self.registry = getattr(parent, "registry", None) or Registry()
         for (kind, key), spec in self.registry.entries.items():
             if kind == "paradigms":
                 self.mode.addItem(spec["name"], key)
@@ -262,16 +265,18 @@ class PlanEditor(QDialog):
         self.threshold.setEnabled(self.confirmation)
         self.repeats.setEnabled(self.confirmation)
         for name, field in [("运行方式", self.mode), ("提示 / s", self.cue), ("休息 / s", self.rest),
-                            ("窗长 / s", self.width), ("步长 / s", self.step),
-                            ("得分阈值", self.threshold), ("确认窗数", self.repeats)]:
+                            ("窗长 / s", self.width), ("步长 / s", self.step)]:
             options.addRow(name, field)
+        if self.confirmation:
+            options.addRow("得分阈值", self.threshold)
+            options.addRow("确认窗数", self.repeats)
         self.components = button("组件与刺激…", self.edit_components)
         self.components.setObjectName("panelAction")
         options.addRow(self.components)
         self.mode.currentIndexChanged.connect(self.enable_timing)
         self.enable_timing()
         footer = QHBoxLayout()
-        footer.addWidget(label("应用后可在侧栏选择算法、反馈并另存方案。", 13, MUTED))
+        footer.addWidget(label("应用后可在侧栏选择算法与反馈，在“模块参数”中调整配置。", 13, MUTED))
         footer.addStretch()
         footer.addWidget(button("取消", self.reject))
         footer.addWidget(button("应用方案", self.apply, True))

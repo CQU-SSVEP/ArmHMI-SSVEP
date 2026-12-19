@@ -8,6 +8,12 @@ import re
 from .modules import KINDS, ROOT
 from .plans import DEFAULT_PLAN
 
+FIELDS = {
+    "algorithms": {"min_share": dict(type="float", label="最低能量占比", default=.25, min=0, max=1)},
+    "paradigms": {"full_trial": dict(type="bool", label="确认后继续解码", default=True)},
+    "feedback": {"tone_hz": dict(type="float", label="音调 / Hz", default=880, min=1, max=11999)},
+}
+
 # The example expectations describe the starter, not a required result for new research.
 EXAMPLES = {
     "algorithms": (
@@ -42,7 +48,7 @@ def generate(kind, key, name=None):
         raise ValueError(f"名称保留或已存在，不会覆盖 {folder}")
     templates = Path(__file__).with_name("templates")
     config, checks, expected = EXAMPLES[kind]
-    manifest = dict(id=key, name=(name or key).strip() or key, version="0.1.0")
+    manifest = dict(id=key, name=(name or key).strip() or key, version="0.1.0", parameters=FIELDS[kind])
     if kind == "algorithms":
         manifest.update(output="frequency", requires_frequencies=True)
     plan = json.loads(DEFAULT_PLAN.read_text(encoding="utf-8"))
@@ -66,6 +72,7 @@ def generate(kind, key, name=None):
 按[模块开发指南](../../DEVELOPMENT.md)准备开发环境，在源码目录运行以下命令。
 
 ```powershell
+& $py -B -m bci --check --plan bci/{kind}/{key}/example.json
 & $py -B -m unittest bci.{kind}.{key}.test_replay -v
 & $py -B -m bci --headless --fast --plan bci/{kind}/{key}/example.json --output $out
 ```

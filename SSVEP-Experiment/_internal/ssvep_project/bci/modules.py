@@ -9,6 +9,8 @@ from typing import Literal, Protocol
 import numpy as np
 from numpy.typing import NDArray
 
+from .parameters import parameters, validate_fields
+
 ROOT = Path(__file__).resolve().parent
 KINDS = ("paradigms", "algorithms", "feedback")
 
@@ -47,7 +49,7 @@ class Prediction:
 
 
 class Algorithm(Protocol):
-    """Created per attempt. predict runs serially on a worker thread."""
+    """Per attempt by default. Implement reset_trial() to reuse one model per session."""
 
     def predict(self, window: NDArray) -> Prediction:
         """Consume one complete [samples, channels] window."""
@@ -80,6 +82,7 @@ class Registry:
                             or any(not isinstance(spec.get(k), str) or not spec[k].strip()
                                    for k in ("name", "version"))):
                         raise ValueError("模块标识、名称、版本或入口无效")
+                    validate_fields(spec.get("parameters", {}))
                     self.entries[key] = spec
                 except (ValueError, OSError) as exc:
                     self.errors.append(f"{path}: {exc}")
@@ -87,20 +90,36 @@ class Registry:
     def requires_frequencies(self, kind, key):
         return self.entries.get((kind, key), {}).get("requires_frequencies", False)
 
+    def feedback_enabled(self, key, output, simulated):
+        return not self.requires_frequencies("feedback", key) or (not simulated and output != "channels")
+
     def create(self, kind, selection, info):
         name = selection["id"]
         if (kind, name) not in self.entries:
             raise ValueError(f"未找到模块 {kind}/{name}")
         if self.requires_frequencies(kind, name) and not info.frequencies:
             raise ValueError(f"{kind}/{name} 需要候选频率，请检查数据源或换用其他模块")
+        spec = self.entries[kind, name]
+        config = deepcopy(selection.get("config", {}))
+        config.update(parameters(spec, config))
+        for key, field in spec.get("parameters", {}).items():
+            if field["type"] == "file":
+                path = (ROOT / kind / name / config[key]).resolve()
+                if not config[key] or not path.is_file():
+                    raise ValueError(f"{kind}/{name}.{key} 找不到文件：{config[key] or '请先选择文件'}")
+                config[key] = str(path)
         try:
             module = import_module(f"bci.{kind}.{name}.module")
             if not callable(getattr(module, "create", None)):
                 raise TypeError(f"{kind}/{name} 缺少入口 create(config, info)")
-            instance = module.create(deepcopy(selection.get("config", {})), info)
+            instance = module.create(config, info)
         except ImportError as exc:
             raise RuntimeError(f"无法加载 {kind}/{name}，请检查依赖：{exc}") from exc
+        except Exception as exc:
+            raise ValueError(f"{kind}/{name} 初始化失败：{exc}") from exc
         method = {"algorithms": "predict", "paradigms": "after_decision", "feedback": "__call__"}[kind]
         if not callable(getattr(instance, method, None)):
+            if callable(getattr(instance, "close", None)):
+                instance.close()
             raise TypeError(f"{kind}/{name} 的 create 返回值需要实现 {method}")
         return instance

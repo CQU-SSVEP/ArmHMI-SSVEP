@@ -6,7 +6,7 @@ from bci.modules import Paradigm, SignalInfo
 class Trial(CuedParadigm):
     def __init__(self, config, rate):
         super().__init__(config, rate)
-        self.full_trial = config.get("full_trial", False)
+        self.full_trial = config.get("full_trial", True)
 
     def after_decision(self, decision):
         return "running" if self.full_trial else "feedback"

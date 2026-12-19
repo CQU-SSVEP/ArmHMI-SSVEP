@@ -1,5 +1,7 @@
 """Launch the local demo. No Recorder, serial, UDP or physical feedback device."""
 import argparse
+import json
+import sys
 import os
 from pathlib import Path
 
@@ -15,6 +17,7 @@ def main():
     parser.add_argument("--trial", type=int, metavar="N", help="覆盖方案的试次编号，换文件时默认沿用原编号")
     parser.add_argument("--algorithm", help="算法目录名")
     parser.add_argument("--output", type=Path, default=ROOT.parent / "bci_runs")
+    parser.add_argument("--check", action="store_true", help="仅检查信号与模块初始化，不回放或创建记录")
     parser.add_argument("--headless", action="store_true", help="离屏运行一次，仅生成声音文件")
     parser.add_argument("--fast", action="store_true", help="加速回放，仅用于离屏验证")
     args = parser.parse_args()
@@ -24,13 +27,13 @@ def main():
         parser.error("--fast 需要 --headless")
     if args.headless:
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
-    from PySide6.QtCore import QTimer
-    from PySide6.QtWidgets import QApplication
-    from .app import Console
     from .plans import DEFAULT_PLAN, SIMULATED_PLAN, read_plan, select_algorithm
 
     path = SIMULATED_PLAN if args.simulate else args.plan or DEFAULT_PLAN
-    plan = read_plan(path)
+    try:
+        plan = read_plan(path)
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
     if (args.file or args.trial) and "trials" in plan:
         parser.error("多试次方案请在方案编辑器设置样本和试次")
     if args.file:
@@ -39,6 +42,19 @@ def main():
         plan["source"]["trial"] = args.trial
     if args.algorithm:
         plan["algorithm"] = select_algorithm(plan, args.algorithm)
+    if args.check:
+        from .session import preflight
+        try:
+            report = preflight(plan)
+        except Exception as exc:
+            print(f"检查未通过：{exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(report, ensure_ascii=False))
+        return 0
+
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+    from .app import Console
     app = QApplication([])
     app.setApplicationName("BCI Replay")
     app.setStyle("Fusion")

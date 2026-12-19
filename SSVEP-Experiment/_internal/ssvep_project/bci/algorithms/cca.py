@@ -19,6 +19,9 @@ class CcaAlgorithm:
             "enable_bandpass": True, "bandpass_low": 3., "bandpass_high": 40.,
             "bandpass_order": 4, "enable_notch": True, "notch_freq": 50., "notch_bw": 2.,
         })
+        self.reset_trial()
+
+    def reset_trial(self):
         self.candidate = None
         self.streak = 0
         self.last = None

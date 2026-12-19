@@ -8,6 +8,8 @@ v0.3 增加[通用准备组件](SSVEP-Experiment/_internal/ssvep_project/bci/com
 
 v0.4 的 [SignalSource](SSVEP-Experiment/_internal/ssvep_project/bci/modules.py) 统一了有限长度的文件与模拟信号。会话按采样时钟读取新样本，追加到 HDF5，再按本次执行的偏移取完整窗口。控制台按模块声明显示频率、类别、标量或向量。现有接口只处理离线数据，未定义实时流的时钟、丢包和背压策略。
 
+v0.5 通过 [模块清单](SSVEP-Experiment/_internal/ssvep_project/bci/DEVELOPMENT.md#声明可配置参数) 声明可编辑字段。独立预检与实际启动共用 [RunSetup](SSVEP-Experiment/_internal/ssvep_project/bci/session.py)，只有启动会话才记录数据。实现 `reset_trial()` 的算法在会话内复用，旧模块仍按执行创建。
+
 ## 1. 总体方案
 
 采用单进程 Python 桌面应用。**一份方案描述实验，一次会话管理运行，一份记录保存实际发生的事情。** 学生在独立目录编写普通 Python 模块。底座按目录发现模块，按方案加载，按会话创建实例。

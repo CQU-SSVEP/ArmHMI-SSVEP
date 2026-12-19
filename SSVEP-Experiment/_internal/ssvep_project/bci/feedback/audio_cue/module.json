@@ -1,1 +1,14 @@
-{"id":"audio_cue","name":"确认音","version":"1.0.0"}
+{
+  "id": "audio_cue",
+  "name": "确认音",
+  "version": "1.1.0",
+  "parameters": {
+    "tone_hz": {
+      "type": "float",
+      "label": "音调 / Hz",
+      "default": 660,
+      "min": 1,
+      "max": 11999
+    }
+  }
+}

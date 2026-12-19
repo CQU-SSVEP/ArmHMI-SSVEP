@@ -1,1 +1,22 @@
-{"id":"fbscca","name":"FBSCCA","version":"1.0.0","output":"frequency","requires_frequencies":true}
+{
+  "id": "fbscca",
+  "name": "FBSCCA",
+  "version": "1.1.0",
+  "output": "frequency",
+  "requires_frequencies": true,
+  "parameters": {
+    "threshold": {
+      "type": "float",
+      "label": "得分阈值",
+      "default": 0.4,
+      "min": 0,
+      "max": 1
+    },
+    "confirmations": {
+      "type": "int",
+      "label": "连续确认窗数",
+      "default": 3,
+      "min": 1
+    }
+  }
+}

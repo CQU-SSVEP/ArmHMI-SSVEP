@@ -9,6 +9,7 @@ from tempfile import NamedTemporaryFile
 from .components import validate_presentation
 from .devices.sources import source_kind, validate_source
 from .modules import ROOT
+from .parameters import parameters
 
 DEFAULT_PLAN = ROOT / "examples/ssvep/experiment.json"
 DEMO_PLAN = DEFAULT_PLAN.with_name("three_targets.json")
@@ -80,6 +81,8 @@ def validate(plan, registry=None):
             seen.add(entry["id"])
             if registry and (kind, entry["id"]) not in registry.entries:
                 raise ValueError(f"未找到模块 {kind}/{entry['id']}")
+            if registry:
+                parameters(registry.entries[kind, entry["id"]], entry.get("config", {}))
             if simulated and registry and registry.requires_frequencies(kind, entry["id"]):
                 raise ValueError(f"模拟信号没有候选频率，请更换模块 {entry['id']} 或选择多通道模拟方案")
     if plan["paradigm"] and plan["paradigm"]["id"] == "ssvep_selection":
