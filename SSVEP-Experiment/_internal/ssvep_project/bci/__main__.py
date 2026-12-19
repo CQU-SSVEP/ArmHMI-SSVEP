@@ -12,7 +12,7 @@ def main():
     plans.add_argument("--plan", type=Path, help="实验配置 JSON")
     plans.add_argument("--simulate", action="store_true", help="使用内置多通道模拟方案")
     parser.add_argument("--file", type=Path, help="按目标拆分的 MAT 或已记录的 session.h5")
-    parser.add_argument("--trial", type=int, metavar="N")
+    parser.add_argument("--trial", type=int, metavar="N", help="覆盖方案的试次编号，换文件时默认沿用原编号")
     parser.add_argument("--algorithm", help="算法目录名")
     parser.add_argument("--output", type=Path, default=ROOT.parent / "bci_runs")
     parser.add_argument("--headless", action="store_true", help="离屏运行一次，仅生成声音文件")
@@ -34,7 +34,7 @@ def main():
     if (args.file or args.trial) and "trials" in plan:
         parser.error("多试次方案请在方案编辑器设置样本和试次")
     if args.file:
-        plan["source"] = dict(file=str(args.file.resolve()), trial=1)
+        plan["source"] = dict(file=str(args.file.resolve()), trial=plan["source"]["trial"])
     if args.trial:
         plan["source"]["trial"] = args.trial
     if args.algorithm:

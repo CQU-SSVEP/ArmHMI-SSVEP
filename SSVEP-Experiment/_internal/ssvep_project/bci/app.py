@@ -535,8 +535,7 @@ class Console(QMainWindow):
                 maximum = 15
         self.trial.setRange(1, maximum)
         self.trial.setValue(first["trial"])
-        alg = plan["algorithm"]
-        self.algorithms.setCurrentIndex(self.algorithms.findData(alg["id"]) if alg else self.algorithms.count()-1)
+        self.restore_algorithm()
         selected = {item["id"] for item in plan["feedback"]}
         for check in self.checks:
             check.setChecked(check.property("module") in selected)
@@ -558,10 +557,20 @@ class Console(QMainWindow):
         self.dirty = dirty
         self.invalidate()
 
+    def restore_algorithm(self):
+        alg = self.plan["algorithm"]
+        index = self.algorithms.findData(alg["id"]) if alg else self.algorithms.count() - 1
+        self.algorithms.setCurrentIndex(index)
+
     def changed(self):
-        if not self.loading:
-            self.dirty = True
-            self.invalidate()
+        if self.loading:
+            return
+        self.dirty = True
+        if self.simulated and self.registry.requires_frequencies("algorithms", self.algorithms.currentData()):
+            # Returning from a file to simulation. The new selection triggers changed() again.
+            self.restore_algorithm()
+            return
+        self.invalidate()
 
     def discard_ok(self):
         return not self.dirty or QMessageBox.question(
@@ -599,6 +608,7 @@ class Console(QMainWindow):
         if path.resolve() in BUILTIN_PLANS:
             raise ValueError("请另存为新文件，保留内置方案")
         plan = self.current_plan()
+        validate(plan, self.registry)
         save_plan(plan, path)
         self.load(read_plan(path), path)
         self.path.setText(f"方案已保存   /   {path.name}")

@@ -92,7 +92,7 @@ py -3.12 -m venv .venv
 .\启动离线闭环.cmd --headless --fast --algorithm scca --trial 1
 ```
 
-默认记录位于 `SSVEP-Experiment/_internal/ssvep_project/bci_runs/<时间-编号>/`。可用 `--output` 指定独立的绝对输出目录。用 `--plan` 指定实验方案，数据文件引用规则见上文。不要把本机环境、原始数据和运行记录提交到 PR。
+默认记录位于 `SSVEP-Experiment/_internal/ssvep_project/bci_runs/<时间-编号>/`。可用 `--output` 指定独立的绝对输出目录。用 `--plan` 指定实验方案。单段方案用 `--file` 更换文件时沿用方案的试次编号，指定 `--trial N` 可覆盖编号。不要把本机环境、原始数据和运行记录提交到 PR。
 
 | 文件 | 检查内容 |
 |---|---|
