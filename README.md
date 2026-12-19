@@ -2,6 +2,18 @@
 
 面向稳态视觉诱发电位（SSVEP）脑机接口实验与机械臂控制的 Windows x64 便携包。
 
+## 新版实验底座 · SSVEP 离线闭环
+
+![离线控制台使用内置 S01 样本确认 13.25 Hz](docs/console.png)
+
+已配置独立环境的开发机上，双击 [启动离线闭环.cmd](启动离线闭环.cmd)，选择“SSVEP 被试呈现与评分”，点击“开始实验”。默认使用独立静态窗口，可在“被试屏幕”选屏、全屏或只看操作台。按 Esc 暂停，继续时重做本试次。结束后点“试次记录”复查。此入口仅回放文件，不连接采集设备或机械臂。
+
+首次安装、无界面运行和复查记录见[离线实验说明](SSVEP-Experiment/_internal/ssvep_project/bci/README.md)。另见[架构与模块接入](ARCHITECTURE.md)和[需求与验收场景](REQUIREMENTS.md)。
+
+**开发自己的算法、范式或反馈**　先读 [AI Agent 工作约定](AGENTS.md)和[模块开发指南](SSVEP-Experiment/_internal/ssvep_project/bci/DEVELOPMENT.md)。生成器会在一个新目录中建立入口、样例方案、测试和说明。重启后可在界面选择。
+
+## 原有便携包
+
 包内包含 SSVEP 实验平台（刺激块呈现、EEG 数据回放、频率识别、代号发送）、ArmHMI v7 波形控制主程序、Python 3.12 运行时与全部依赖、22 个 Nakanishi 2015 离线样本以及 MuJoCo Panda 机械臂模型。解压后无需联网、无需安装 Python 即可运行。
 
 ## 目录结构

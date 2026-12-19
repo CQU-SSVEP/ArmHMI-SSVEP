@@ -1,0 +1,61 @@
+# Repository Guidelines
+
+## Shared Acquisition PC
+
+- Always verify the resolved checkout and Python executable against designated
+  machine paths before edits, branch switches, installs or tests. From stable,
+  change to the separate test directory first. Never guess from folder names.
+  If isolation is uncertain, perform read-only checks only.
+- During testing, leave stable code, dependencies, shortcuts, settings and
+  experimental data untouched. Use a separate environment for dependency
+  changes. Verify test output paths and isolated settings before launch. Source runs share
+  per-user Qt `SSVEP/PandaSender` settings across checkouts.
+- Default to offline replay with sending disabled. For live tests, verify human
+  authorization, device availability and no active experiment. Run only the
+  authorized test from the test copy. Never interrupt Recorder or a live session.
+  Avoid the combined arm launcher. Check the destination before enabling output.
+- Report the tested path, revision, interpreter, devices and results. Release
+  updates are separate maintainer tasks limited to tested stable versions.
+
+## Project Structure
+
+In `SSVEP-Experiment/_internal/ssvep_project/`, read
+[bci/DEVELOPMENT.md](SSVEP-Experiment/_internal/ssvep_project/bci/DEVELOPMENT.md)
+and [bci/modules.py](SSVEP-Experiment/_internal/ssvep_project/bci/modules.py)
+for current interfaces. ARCHITECTURE.md includes future designs.
+
+`bci/` runs offline. `tests/` covers replay and Qt. Preserve legacy launchers,
+`data/ssvep/` recordings, simulation assets and bundled libraries.
+
+## Module Tasks for Agents
+
+Configure existing components through plans. Add modules under `bci/algorithms/`, `bci/paradigms/` or `bci/feedback/`. Keep `module.json`, code, example, README and test together.
+Document gaps and review shared changes separately.
+
+Use four spaces, `snake_case` identifiers and folders, `PascalCase` classes
+and `UPPER_SNAKE_CASE` constants. No formatter or linter is configured.
+Keep state on instances. Never use target labels as model inputs or send
+device commands from offline modules.
+
+## Local Development and Testing
+
+Use Python 3.12. Set `$py` and `$out` per the guide and run from source.
+
+```powershell
+& $py -B -m bci.new_module algorithms lab_spectrum
+& $py -B -m unittest bci.algorithms.lab_spectrum.test_replay -v
+& $py -B -m bci --headless --fast --plan bci/algorithms/lab_spectrum/example.json --output $out
+& $py -B -m unittest discover -s tests -v
+```
+
+Check exit codes, snapshot module IDs, window ranges and feedback events.
+FBSCCA confirms 13.25 Hz on window three by default.
+No coverage threshold is configured.
+
+## Commits and Pull Requests
+
+Use imperative subjects. Submit a PR with replay evidence and relevant
+screenshots. Exclude environments, private data, local paths and run artifacts.
+PR submission does not authorize execution. Merge only after human-authorized
+AI review and trial runs pass on the proposed revision.
+Merging never deploys to the acquisition PC.

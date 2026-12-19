@@ -1,0 +1,60 @@
+"""Launch the local demo. No Recorder, serial, UDP or physical feedback device."""
+import argparse
+import os
+from pathlib import Path
+
+from .modules import ROOT
+
+
+def main():
+    parser = argparse.ArgumentParser(description="SSVEP 文件回放闭环")
+    parser.add_argument("--plan", type=Path, help="实验配置 JSON")
+    parser.add_argument("--file", type=Path, help="按目标拆分的 MAT 或已记录的 session.h5")
+    parser.add_argument("--trial", type=int, metavar="N")
+    parser.add_argument("--algorithm", help="算法目录名")
+    parser.add_argument("--output", type=Path, default=ROOT.parent / "bci_runs")
+    parser.add_argument("--headless", action="store_true", help="离屏运行一次，仅生成声音文件")
+    parser.add_argument("--fast", action="store_true", help="加速回放，仅用于离屏验证")
+    args = parser.parse_args()
+    if args.trial is not None and args.trial < 1:
+        parser.error("--trial 必须从 1 开始")
+    if args.fast and not args.headless:
+        parser.error("--fast 需要 --headless")
+    if args.headless:
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+    from .app import Console
+    from .plans import DEFAULT_PLAN, read_plan, select_algorithm
+
+    plan = read_plan(args.plan or DEFAULT_PLAN)
+    if (args.file or args.trial) and "trials" in plan:
+        parser.error("多试次方案请在方案编辑器设置样本和试次")
+    if args.file:
+        plan["source"]["file"] = str(args.file.resolve())
+    if args.trial:
+        plan["source"]["trial"] = args.trial
+    if args.algorithm:
+        plan["algorithm"] = select_algorithm(plan, args.algorithm)
+    app = QApplication([])
+    app.setApplicationName("BCI Replay")
+    app.setStyle("Fusion")
+    if args.headless and os.name == "nt":
+        # Qt's offscreen backend on Windows starts with no system font catalog.
+        from PySide6.QtGui import QFontDatabase
+        fonts = Path(os.environ["WINDIR"]) / "Fonts"
+        for file in ("msyh.ttc", "msyhbd.ttc", "segoeui.ttf", "seguisb.ttf"):
+            QFontDatabase.addApplicationFont(str(fonts / file))
+    path = None if args.file or args.trial or args.algorithm else (args.plan or DEFAULT_PLAN).resolve()
+    window = Console(plan, args.output.resolve(), args.headless, args.fast, path)
+    # Release both independent windows while Qt still owns its screen and fonts.
+    app.aboutToQuit.connect(window.participant.deleteLater)
+    app.aboutToQuit.connect(window.deleteLater)
+    window.show()
+    if args.headless:
+        QTimer.singleShot(0, window.toggle)
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,331 @@
+"""Single-writer replay state machine. Only advance() releases elapsed samples."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from copy import deepcopy
+from dataclasses import asdict, replace
+from pathlib import Path
+from time import perf_counter
+
+from . import __version__
+from .devices.replay import load_trial
+from .modules import Prediction, Registry
+from .plans import DEFAULT_PLAN, read_plan, sources, validate
+from .storage.record import Record
+
+
+def infer(algorithm, window):
+    t = perf_counter()
+    result = algorithm.predict(window)
+    if not isinstance(result, Prediction):
+        raise TypeError(f"{type(algorithm).__module__}.predict 应返回 bci.modules.Prediction")
+    return result, round(1000 * (perf_counter() - t), 3)
+
+
+class Session:
+    """Trial, attempt and source trial numbers are one-based. Sample ranges are [start, end)."""
+
+    def __init__(self, plan, output, registry=None, subject=""):
+        self.registry = registry or Registry()
+        self.plan = deepcopy(plan)
+        validate(self.plan, self.registry)
+        self.sources = sources(self.plan)
+        self.trials = [load_trial(Path(item["file"]), item["trial"]) for item in self.sources]
+        info = self.trials[0].info
+        self.rate = info.rate
+        self.width = round(plan["window_s"] * self.rate)
+        self.step = round(plan["step_s"] * self.rate)
+        if self.width < 20 or self.step < 1:
+            raise ValueError("请检查窗口长度和步长")
+        for number, replay in enumerate(self.trials, 1):
+            if replay.info != info:
+                raise ValueError(f"第 {number} 项采样率、通道或候选频率不一致")
+            if not 0 <= replay.onset < len(replay.samples):
+                raise ValueError(f"第 {number} 项没有可回放的信号")
+            if plan["algorithm"] and replay.onset + self.width > len(replay.samples):
+                raise ValueError(f"第 {number} 项不足一个完整窗口")
+
+        self.summary = None
+        self.attempts = []
+        self.retired = []
+        self.feedback_events = []
+        self.pending = None
+        self.index = 0
+        self.attempt = 0
+        self.versions = {}
+        with ExitStack() as stack:
+            # Register all modules below the worker, including algorithms built
+            # on retries. An in-flight predict must finish before close().
+            self.module_resources = stack.enter_context(ExitStack())
+            self.paradigm = self._build("paradigms", self.plan["paradigm"])
+            self.outputs = [(entry["id"], self._build("feedback", entry)) for entry in self.plan["feedback"]]
+            self.cue = round(getattr(self.paradigm, "cue_s", 0) * self.rate)
+            self.before = getattr(self.paradigm, "before", ())
+            self.prompt_start = self.before[-1].end if self.before else 0
+            self.cue += self.prompt_start
+            self.rating_duration = round(getattr(self.paradigm, "rating_s", 0) * self.rate)
+            self.rest = round(getattr(self.paradigm, "rest_s", 0) * self.rate)
+            self._begin()
+            self.worker = stack.enter_context(ThreadPoolExecutor(max_workers=1)) if self.algorithm else None
+            snapshot = dict(plan=self.plan, subject=subject, modules=self.versions, signal=asdict(info),
+                            onset=self.replay.onset, width=self.width, step=self.step,
+                            version=__version__, mode="offline", external_output=False)
+            self.record = Record(Path(output), self.replay, snapshot)
+            self.directory = self.record.directory
+            self.resources = stack.pop_all()
+        self._announce()
+
+    def _build(self, kind, entry):
+        if not entry:
+            return None
+        module = self.registry.create(kind, entry, self.trials[0].info)
+        if hasattr(module, "close"):
+            self.module_resources.callback(module.close)
+        key = (kind, entry["id"])
+        self.versions["/".join(key)] = self.registry.entries[key]["version"]
+        return module
+
+    @property
+    def done(self):
+        return self.summary is not None
+
+    @property
+    def paused(self):
+        return self.phase == "paused"
+
+    def _begin(self, source_start=0):
+        replay = self.trials[self.index]
+        self.source_start = source_start
+        self.replay = replace(replay, samples=replay.samples[source_start:],
+                              onset=max(0, replay.onset - source_start))
+        self.total = len(self.replay.samples)
+        self.next_end = self.replay.onset + self.width
+        self.position = self.clock = 0
+        self.windows = []
+        self.last_decision = None
+        self.invalid = False
+        self.component = self.before[0] if self.before else None
+        self.phase = "component" if self.component else ("cue" if self.cue else "running")
+        self.rating_end = self.rating = None
+        every = getattr(self.paradigm, "rating_every", 1)
+        self.ask_rating = self.index + 1 == len(self.trials) or (every and (self.index + 1) % every == 0)
+        self.rest_end = None
+        self.attempt += 1
+        self.execution = len(self.attempts) + 1
+        self.offset = self.attempts[-1]["end"] if self.attempts else 0
+        self.identity = dict(trial=self.index+1, attempt=self.attempt, execution=self.execution)
+        # A new instance cannot inherit a streak from an interrupted or completed trial.
+        spec = self.plan["algorithm"]
+        if spec:
+            spec = dict(spec, config={**spec.get("config", {}), "window_s": self.plan["window_s"]})
+        self.algorithm = self._build("algorithms", spec)
+
+    def _announce(self):
+        self._event("trial_start", phase=self.phase, target_hz=self.replay.target_hz,
+                    source_trial=self.sources[self.index]["trial"], source_start=self.source_start)
+        if self.component:
+            self._event("component", component=asdict(self.component))
+
+    def _advance_intro(self):
+        if self.component and self.clock >= self.component.end:
+            self.component = next((step for step in self.before if self.clock < step.end), None)
+            if self.component:
+                self._event("component", component=asdict(self.component))
+            elif self.clock < self.cue:
+                self.phase = "cue"
+                self._event("phase", phase=self.phase)
+        if self.phase in ("component", "cue") and self.clock >= self.cue:
+            self.phase = "running"
+            self._event("phase", phase=self.phase)
+
+    def _event(self, kind, **data):
+        return self.record.event(kind, self.offset+self.position, **self.identity, **data)
+
+    def _retire(self):
+        # Detach the old future before making another attempt eligible for feedback.
+        if self.pending is not None:
+            if not self.pending.cancel():
+                self.retired.append((self.pending, self.identity, self.next_end))
+            self.pending = None
+
+    def _collect_late(self):
+        still_running = []
+        for future, identity, end in self.retired:
+            if not future.done():
+                still_running.append((future, identity, end))
+                continue
+            try:
+                result, duration = future.result()
+                data = dict(inference_ms=duration, **asdict(result))
+            except Exception as exc:
+                data = dict(error=str(exc))
+            self.record.event("late_prediction", len(self.record.raw), **identity,
+                              start=end-self.width, end=end, **data)
+        self.retired = still_running
+
+    def _end_attempt(self, status):
+        self._retire()
+        row = dict(**self.identity, start=self.offset, end=self.offset+self.position,
+                   source_start=self.source_start, source_trial=self.sources[self.index]["trial"],
+                   onset=self.replay.onset, target_hz=self.replay.target_hz,
+                   status=status, valid=status == "complete" and not self.invalid,
+                   invalid=self.invalid, decision=self.last_decision, windows=len(self.windows))
+        if self.rating_duration and self.ask_rating:
+            row["fatigue"] = self.rating
+        self.attempts.append(row)
+        self.record.end_attempt(row)
+        self._event("trial_end", status=status, valid=row["valid"])
+
+    def pause(self):
+        if not self.done and not self.paused:
+            self._event("pause")
+            self._end_attempt("interrupted")
+            self.phase = "paused"
+
+    def resume(self):
+        if not self.paused:
+            return
+        start = 0 if self.paradigm else self.source_start + self.position
+        if start >= len(self.trials[self.index].samples):
+            self.finish()
+            return
+        self._begin(start)
+        self._event("resume")
+        self._announce()
+
+    def redo(self):
+        if self.done or self.paused or not self.paradigm:
+            return
+        self._event("redo")
+        self._end_attempt("replaced")
+        self._begin()
+        self._announce()
+
+    def mark_invalid(self):
+        if not self.done and not self.paused and not self.invalid:
+            self.invalid = True
+            self._event("invalid")
+
+    def skip(self):
+        if not self.done and not self.paused and self.paradigm:
+            self._event("skip")
+            self._next("skipped")
+
+    def _next(self, status="complete"):
+        self._end_attempt(status)
+        if self.index + 1 == len(self.trials):
+            self.finish("complete")
+            return
+        self.index += 1
+        self.attempt = 0
+        self._begin()
+        self._announce()
+
+    def _accept(self):
+        result, duration = self.pending.result()
+        self.pending = None
+        end = self.next_end
+        row = self._event("prediction", start=end-self.width, end=end,
+                          inference_ms=duration, **asdict(result))
+        self.windows.append(row)
+        events = [row]
+        self.next_end += self.step
+        if result.decision is None:
+            return events
+        self.last_decision = result.decision
+        if self.paradigm:
+            phase = self.paradigm.after_decision(result.decision)
+            if phase not in ("feedback", "running"):
+                raise ValueError(f"{self.plan['paradigm']['id']}.after_decision 应返回 feedback 或 running")
+            self.phase = phase
+            events.append(self._event("phase", phase=self.phase))
+        for name, feedback in self.outputs:
+            try:
+                payload = feedback(result.decision, self.directory)
+                if not isinstance(payload, dict) or not payload.get("kind"):
+                    raise ValueError(f"feedback/{name} 应返回含 kind 的预览字典")
+            except Exception as exc:
+                self._event("feedback", module=name, window_end=end, error=str(exc), status="failed")
+                raise
+            event = self._event("feedback", module=name, window_end=end, payload=payload, status="preview")
+            self.feedback_events.append(event)
+            events.append(event)
+        return events
+
+    def rate_fatigue(self, value):
+        if self.phase != "rating" or self.rating is not None:
+            return
+        if type(value) is not int or not 1 <= value <= 5:
+            raise ValueError("疲劳评分应为 1～5 的整数")
+        self.rating = value
+        self._event("rating", value=value, status="answered")
+
+    def next_tick(self):
+        """Advance accelerated replay without skipping a short component or window."""
+        if self.pending:
+            return self.clock
+        if self.component:
+            deadline = self.component.end
+        elif self.phase == "cue":
+            deadline = self.cue
+        elif self.phase in ("rest", "rating"):
+            deadline = self.rest_end or self.rating_end
+        elif self.algorithm and self.phase == "running":
+            deadline = self.cue + min(self.total, self.next_end)
+        else:
+            deadline = self.cue + self.total
+        return min(self.clock + self.step, deadline)
+
+    def _after_signal(self):
+        if self.rating_duration and self.ask_rating and self.rating_end is None:
+            self.phase = "rating"
+            self.rating_end = self.clock + self.rating_duration
+            self._event("phase", phase=self.phase)
+        if self.phase == "rating" and self.rating is None:
+            if self.clock < self.rating_end:
+                return
+            self._event("rating", value=None, status="timeout")
+        if self.rest and self.rest_end is None:
+            self.phase = "rest"
+            self.rest_end = self.clock + self.rest
+            self._event("phase", phase=self.phase)
+        if not self.rest or self.clock >= self.rest_end:
+            self._next()
+
+    def advance(self, position):
+        """Clock in samples since the current attempt began, including cue and rest."""
+        if self.done or self.paused:
+            return []
+        self._collect_late()
+        self.clock = max(self.clock, position)
+        self._advance_intro()
+        if self.clock < self.cue:
+            return []
+        stop = min(self.clock-self.cue, self.total)
+        if stop > self.position:
+            self.record.append(self.replay.samples[self.position:stop])
+            self.position = stop
+        events = self._accept() if self.pending and self.pending.done() else []
+        if self.pending is None:
+            if self.algorithm and self.phase == "running" and self.next_end <= self.position:
+                window = self.replay.samples[self.next_end-self.width:self.next_end].copy()
+                self.pending = self.worker.submit(infer, self.algorithm, window)
+            elif self.position == self.total:
+                self._after_signal()
+        return events
+
+    def finish(self, status="stopped", error=None):
+        if self.done:
+            return
+        if self.execution > len(self.attempts):
+            self._end_attempt(status)
+        self.phase = status
+        self.summary = dict(status=status, samples=len(self.record.raw),
+                            windows=sum(a["windows"] for a in self.attempts),
+                            decision=self.last_decision, feedback=len(self.feedback_events),
+                            valid_trials=sum(a["valid"] for a in self.attempts),
+                            planned=len(self.trials), attempts=self.attempts, error=error)
+        try:
+            self.resources.close()
+            self._collect_late()
+        finally:
+            self.record.finish(self.summary)

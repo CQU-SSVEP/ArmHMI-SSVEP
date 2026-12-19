@@ -1,0 +1,978 @@
+"""Offline SSVEP console; never imports the legacy sender or its QSettings."""
+from copy import deepcopy
+import json
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import (
+    QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
+    QFileDialog, QLineEdit, QMainWindow, QMenu, QMessageBox, QSizePolicy, QSpinBox, QVBoxLayout, QWidget,
+)
+
+from .components import NAMES
+from .tones import tone_file
+from .modules import Registry
+from .presentation import DisplaySettings, Participant, check_refresh
+from .session import Session
+from .plan_editor import PlanEditor, show_history
+from .style import (BLUE, CENTER, CSS, GREEN, INK, MUTED, PAPER, Switch, button, divider,
+                    icon, label, scroll, tool)
+from .plans import (BUILTIN_PLANS, DEFAULT_PLAN, SAMPLES, read_plan, save_plan, select_algorithm,
+                    sources, uses_confirmation, validate)
+
+
+def heading(layout, title):
+    row = QHBoxLayout()
+    row.addWidget(label(title, 17, INK, True))
+    row.addStretch()
+    layout.addLayout(row)
+    return row
+
+
+class Targets(QWidget):
+    """The operator's grid stays static even when the participant grid is modulated."""
+    def __init__(self):
+        super().__init__()
+        self.setMinimumSize(354, 234)
+        self.reset()
+
+    def reset(self, frequencies=()):
+        self.frequencies = frequencies
+        self.scores = []
+        self.selected = self.cue = None
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if not self.frequencies:
+            p.setPen(QColor(MUTED))
+            p.drawText(self.rect(), CENTER, "点击开始回放，查看候选目标")
+            return
+        rows = (len(self.frequencies) + 3) // 4
+        gap = 9
+        w = (self.width() + gap) / 4
+        h = (self.height() + gap) / rows
+        for i, hz in enumerate(self.frequencies):
+            r = QRectF(i % 4*w + 1, i // 4*h + 1, w-gap-2, h-gap-2)
+            hit = self.selected == hz
+            prompt = self.cue == hz
+            color = BLUE if prompt else GREEN if hit else INK
+            p.setBrush(QColor("#e7f2ff" if prompt else "#e6f7ef" if hit else PAPER))
+            p.setPen(QPen(QColor("#0b7cef" if prompt else "#28a66a"), 1.5) if hit or prompt else Qt.PenStyle.NoPen)
+            p.drawRoundedRect(r, 11, 11)
+            score = self.scores[i] if i < len(self.scores) else None
+            detail = "提示目标" if prompt else f"{score:.3f}" if score is not None else ""
+            font = QFont("Segoe UI")
+            font.setPixelSize(11)
+            p.setFont(font)
+            p.setPen(QColor(color if hit or prompt else "#83858d"))
+            p.drawText(r.adjusted(9, 5, 0, 0), Qt.AlignmentFlag.AlignTop, f"{i+1:02d}")
+            if hit:
+                x, y = r.right()-15, r.top()+13
+                p.setPen(QPen(QColor(GREEN), 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                p.drawLine(QPointF(x-4, y), QPointF(x-1, y+3))
+                p.drawLine(QPointF(x-1, y+3), QPointF(x+5, y-4))
+            font.setPixelSize(23 if h >= 94 else 20)
+            font.setWeight(QFont.Weight.DemiBold)
+            p.setFont(font)
+            p.setPen(QColor(color))
+            offset = -7 if detail else 2
+            p.drawText(r.translated(0, offset), CENTER, f"{hz:g}")
+            if detail:
+                font.setPixelSize(13)
+                font.setWeight(QFont.Weight.Normal)
+                p.setFont(font)
+                p.setPen(QColor(color if hit or prompt else MUTED))
+                p.drawText(r.translated(0, 15), CENTER, detail)
+            if score is not None:
+                track = QRectF(r.left()+11, r.bottom()-9, r.width()-22, 3)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor("#c8ebda" if hit else "#e4e5ea"))
+                p.drawRoundedRect(track, 1.5, 1.5)
+                track.setWidth(track.width() * max(0, min(score, 1)))
+                p.setBrush(QColor("#20a467" if hit else "#83b7f5"))
+                p.drawRoundedRect(track, 1.5, 1.5)
+        p.end()
+
+
+class Waveform(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setMinimumHeight(88)
+        self.session = None
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        s = self.session
+        w, h = self.width(), self.height()-22
+        duration = s.total / s.rate if s else 4.0
+        p.setPen(QColor("#ececf0"))
+        p.setFont(QFont("Segoe UI", 9))
+        for j in range(5):
+            p.drawLine(0, j*h//4, w, j*h//4)
+        for j in range(int(duration)+1):
+            x = int(w*j/duration)
+            p.drawLine(x, 0, x, h)
+            p.save()
+            p.setPen(QColor(MUTED))
+            p.drawText(min(x+3, w-23), h+17, f"{j} s")
+            p.restore()
+        if not s or not s.position:
+            p.fillRect(QRectF(w/2 - 106, h/2 - 18, 212, 36), QColor("white"))
+            p.setPen(QColor(MUTED))
+            p.drawText(QRectF(0, 0, w, h), CENTER, "开始实验后显示回放波形")
+            p.end()
+            return
+        if s.windows:
+            win = s.windows[-1]
+            p.fillRect(QRectF(w * win["start"]/s.total, 0, w*s.width/s.total, h),
+                       QColor(27, 103, 238, 17))
+        data = s.replay.samples[:s.position, 0]
+        ys = (data - np.mean(data)) / max(np.ptp(data), 1.e-12)
+        path = QPainterPath()
+        for i, value in enumerate(ys):
+            point = QPointF(i*w/s.total, h*(.5 - .70*value))
+            if i:
+                path.lineTo(point)
+            else:
+                path.moveTo(point)
+        p.setPen(QPen(QColor("#1274e6"), 1.3))
+        p.drawPath(path)
+        if s.last_decision is not None:
+            confirmed = next(row for row in reversed(s.windows) if row["decision"] is not None)
+            x = int(w*confirmed["end"]/s.total)
+            p.setPen(QPen(QColor(GREEN), 1.5))
+            p.drawLine(x, 0, x, h)
+
+class Console(QMainWindow):
+    def __init__(self, plan, output, headless=False, fast=False, plan_path=None):
+        super().__init__()
+        self.plan, self.output = plan, output
+        self.headless, self.fast = headless, fast
+        self.session = None
+        self.sound_until = 0
+        self.registry = Registry()
+        self.setWindowTitle("脑机实验平台 · 离线回放")
+        self.setWindowIcon(icon("wave", BLUE))
+        self.setMinimumSize(900, 560)
+        available = self.screen().availableGeometry()
+        self.resize(1216 if headless else min(1216, available.width()-24),
+                    768 if headless else min(768, available.height()-48))
+        self.setStyleSheet(CSS)
+        root = QWidget()
+        root.setObjectName("root")
+        self.setCentralWidget(root)
+        layout = QHBoxLayout(root)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self.library = self.output / "plans"
+        self.display_mode = "window"
+        self.display_screen = QApplication.primaryScreen()
+        self.enable_flicker = False
+        self.participant = Participant()
+        self.participant.pause_requested.connect(self.pause_display)
+        self.participant.rated.connect(self.rate_fatigue)
+        self.sidebar = self.build_sidebar()
+        layout.addWidget(self.sidebar)
+        layout.addWidget(divider(vertical=True))
+        layout.addWidget(self.build_workspace(), 1)
+        self.timer = QTimer(self)
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.timer.timeout.connect(self.tick)
+        self.inputs = [self.files, self.trial, self.algorithms, *self.checks, self.chooser, self.display_button,
+                       self.new, self.edit_button, self.open_button, self.save_button, self.subject]
+        self.loading = True
+        for control in (self.files, self.algorithms):
+            control.currentIndexChanged.connect(self.changed)
+        self.trial.valueChanged.connect(self.changed)
+        for check in self.checks:
+            check.toggled.connect(self.changed)
+        self.chooser.activated.connect(self.switch_plan)
+        for file in (*BUILTIN_PLANS, *sorted(self.library.glob("*.json"))):
+            self.chooser.addItem(file.stem, str(file))
+            try:
+                self.chooser.setItemText(self.chooser.count()-1, read_plan(file)["name"])
+            except (OSError, ValueError):
+                pass
+        self.load(plan, plan_path)
+        if self.registry.errors:
+            self.path.setText("  ".join(self.registry.errors))
+
+    def build_sidebar(self):
+        sidebar = QWidget()
+        sidebar.setObjectName("rail")
+        sidebar.setFixedWidth(276)
+        column = QVBoxLayout(sidebar)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        brand = QHBoxLayout()
+        self.brand = brand
+        brand.setContentsMargins(22, 23, 18, 20)
+        brand.setSpacing(10)
+        mark = QLabel()
+        mark.setFixedSize(32, 32)
+        mark.setStyleSheet("background:#0878ef;border-radius:9px;")
+        mark.setAlignment(CENTER)
+        mark.setPixmap(icon("wave", "#ffffff").pixmap(QSize(25, 25), self.devicePixelRatioF()))
+        brand.addWidget(mark)
+        brand.addWidget(label("脑机实验平台", 18, INK, True))
+        brand.addStretch()
+        column.addLayout(brand)
+
+        form = QWidget()
+        form.setObjectName("settings")
+        c = QVBoxLayout(form)
+        self.form_layout = c
+        c.setContentsMargins(20, 6, 20, 15)
+        c.setSpacing(7)
+        column.addWidget(scroll(form, "rail"), 1)
+        actions = QHBoxLayout()
+        actions.setSpacing(1)
+        actions.addWidget(label("实验方案", 13, MUTED, True))
+        actions.addStretch()
+        self.new = tool("plus", "新建方案", lambda: self.edit(True))
+        self.open_button = tool("folder", "打开方案", self.open_plan)
+        self.save_button = tool("save", "另存为", self.save_as)
+        for control in (self.new, self.open_button, self.save_button):
+            actions.addWidget(control)
+        c.addLayout(actions)
+        self.chooser = QComboBox()
+        c.addWidget(self.chooser)
+        self.edit_button = button("编辑方案", self.edit, symbol="edit")
+        self.edit_button.setObjectName("panelAction")
+        c.addWidget(self.edit_button)
+        c.addSpacing(10)
+        c.addWidget(label("被试编号", 13, MUTED, True))
+        self.subject = QLineEdit()
+        self.subject.setPlaceholderText("选填")
+        c.addWidget(self.subject)
+        c.addSpacing(12)
+        c.addWidget(divider())
+        c.addSpacing(8)
+        self.files = QComboBox()
+        self.trial = QSpinBox()
+        self.trial.setFixedWidth(88)
+        self.quick = [label("回放样本", 13, MUTED, True), self.files,
+                      label("试次", 14), self.trial]
+        c.addWidget(self.quick[0])
+        c.addWidget(self.files)
+        trial = QHBoxLayout()
+        trial.addWidget(self.quick[2])
+        trial.addStretch()
+        trial.addWidget(self.trial)
+        c.addLayout(trial)
+        self.plan_info = label("", 13, MUTED)
+        self.plan_info.setWordWrap(True)
+        c.addWidget(self.plan_info)
+        c.addSpacing(9)
+        c.addWidget(label("解码算法", 13, MUTED, True))
+        self.algorithms = QComboBox()
+        for (kind, key), spec in self.registry.entries.items():
+            if kind == "algorithms":
+                self.algorithms.addItem(spec["name"], key)
+        self.algorithms.addItem("关闭", None)
+        c.addWidget(self.algorithms)
+        for combo, title in ((self.chooser, "实验方案"), (self.files, "回放样本"),
+                             (self.algorithms, "解码算法")):
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            combo.setAccessibleName(title)
+            combo.currentTextChanged.connect(combo.setToolTip)
+        self.trial.setAccessibleName("试次")
+        self.subject.setAccessibleName("被试编号")
+        c.addSpacing(12)
+        c.addWidget(divider())
+        c.addSpacing(8)
+        c.addWidget(label("反馈方式", 13, MUTED, True))
+        self.checks = []
+        for (kind, key), spec in sorted(self.registry.entries.items(), reverse=True):
+            if kind == "feedback":
+                check = Switch(spec["name"])
+                check.setProperty("module", key)
+                self.checks.append(check)
+                c.addWidget(check)
+        c.addStretch()
+        self.display_button = button("  被试屏幕", self.configure_display, symbol="screen")
+        self.display_button.setObjectName("display")
+        self.display_button.setIconSize(QSize(19, 19))
+        self.display_button.setMinimumHeight(40)
+        display = QHBoxLayout(self.display_button)
+        display.setContentsMargins(0, 0, 4, 0)
+        display.setSpacing(4)
+        display.addStretch()
+        self.screen_name = label("", 13, MUTED)
+        chevron = QLabel()
+        chevron.setPixmap(icon("next").pixmap(QSize(14, 14), self.devicePixelRatioF()))
+        for item in (self.screen_name, chevron):
+            item.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            display.addWidget(item)
+        dock = QVBoxLayout()
+        dock.setContentsMargins(16, 0, 16, 14)
+        dock.setSpacing(8)
+        dock.addWidget(divider())
+        dock.addWidget(self.display_button)
+        column.addLayout(dock)
+        return sidebar
+
+    def resizeEvent(self, event):
+        if hasattr(self, "footer"):
+            short = self.height() < 640
+            margin = 18 if self.width() < 1000 else 30
+            self.sidebar.setFixedWidth(244 if self.width() < 1000 else 276)
+            self.form_layout.setSpacing(3 if self.height() < 690 else 7)
+            self.brand.setContentsMargins(22, 11 if short else 23, 18, 10 if short else 20)
+            self.header.setContentsMargins(margin, 10 if short else 20, margin, 9 if short else 18)
+            self.content.setContentsMargins(margin, 10 if short else 20, margin, 6 if short else 10)
+            self.content.setSpacing(12 if short else 18)
+            self.footer.setContentsMargins(margin, 5 if short else 9, margin-7, 5 if short else 10)
+        super().resizeEvent(event)
+
+    def build_workspace(self):
+        container = QWidget()
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        top = QHBoxLayout()
+        self.header = top
+        top.setContentsMargins(30, 20, 30, 18)
+        top.setSpacing(8)
+        title = QVBoxLayout()
+        title.setSpacing(4)
+        self.title = label("", 24, INK, True)
+        self.title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        title.addWidget(self.title)
+        self.progress = label("", 13, MUTED)
+        self.progress.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        title.addWidget(self.progress)
+        top.addLayout(title, 1)
+        self.pause_button = button("暂停", lambda: self.operate("resume" if self.session.paused else "pause"),
+                                   symbol="pause")
+        self.redo_button = button("重做", lambda: self.operate("redo"), symbol="retry")
+        self.more = tool("more", "其他操作", lambda: None)
+        self.more.setFixedSize(34, 34)
+        self.more.setIconSize(QSize(22, 22))
+        menu = QMenu(self)
+        self.invalid_action = menu.addAction("标记本次无效", lambda: self.operate("mark_invalid"))
+        self.skip_action = menu.addAction("跳过当前试次", lambda: self.operate("skip"))
+        self.more.setMenu(menu)
+        self.button = button("开始实验", self.toggle, True, "play")
+        self.button.setMinimumSize(124, 38)
+        for control in (self.pause_button, self.redo_button, self.more, self.button):
+            top.addWidget(control)
+        layout.addLayout(top)
+        layout.addWidget(divider())
+
+        canvas = QWidget()
+        canvas.setObjectName("canvas")
+        content = QVBoxLayout(canvas)
+        self.content = content
+        content.setContentsMargins(30, 20, 30, 10)
+        content.setSpacing(18)
+        center = QHBoxLayout()
+        center.setSpacing(24)
+        body = QVBoxLayout()
+        body.setSpacing(12)
+        title = heading(body, "候选目标")
+        title.addWidget(label("频率 / Hz", 13, MUTED))
+        self.targets = Targets()
+        body.addWidget(self.targets, 1)
+        self.note = label("", 13, MUTED)
+        self.note.setMinimumHeight(24)
+        body.addWidget(self.note)
+        self.rating_bar = QWidget()
+        scores = QHBoxLayout(self.rating_bar)
+        scores.setContentsMargins(0, 0, 0, 0)
+        scores.setSpacing(6)
+        scores.addWidget(label("疲劳评分", 13, MUTED))
+        for value in range(1, 6):
+            scores.addWidget(button(str(value), lambda checked=False, v=value: self.rate_fatigue(v)))
+        body.addWidget(self.rating_bar)
+        center.addLayout(body, 5)
+        center.addWidget(divider(vertical=True))
+        center.addLayout(self.build_results(), 3)
+        content.addLayout(center, 3)
+        content.addWidget(divider())
+        signals = QVBoxLayout()
+        signals.setSpacing(12)
+        header = heading(signals, "回放信号")
+        self.meta = label("", 13, MUTED)
+        header.insertSpacing(1, 12)
+        header.insertWidget(2, self.meta)
+        self.clock = label("0.00 s", 14, INK, True)
+        header.addWidget(self.clock)
+        signals.addLayout(header)
+        self.wave = Waveform()
+        signals.addWidget(self.wave, 1)
+        content.addLayout(signals, 2)
+        layout.addWidget(scroll(canvas), 1)
+        layout.addWidget(divider())
+        footer = QHBoxLayout()
+        self.footer = footer
+        footer.setContentsMargins(30, 9, 23, 10)
+        footer.setSpacing(8)
+        self.path = label("", 13, MUTED)
+        self.path.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        footer.addWidget(self.path, 1)
+        self.history = button("试次记录", lambda: show_history(self.session, self), symbol="history")
+        self.folder = button("打开目录", self.open_folder, symbol="folder")
+        self.folder.setToolTip("打开记录目录")
+        for control, name in ((self.history, "history"), (self.folder, "folder")):
+            control.setObjectName("link")
+            control.setIcon(icon(name, BLUE))
+            control.setEnabled(False)
+            footer.addWidget(control)
+        layout.addLayout(footer)
+        return container
+
+    def build_results(self):
+        metrics = QVBoxLayout()
+        metrics.setSpacing(8)
+        status = heading(metrics, "解码结果")
+        self.state = label("等待回放", 13, MUTED)
+        status.addWidget(self.state)
+        metrics.addSpacing(2)
+        readout = QHBoxLayout()
+        readout.setSpacing(7)
+        self.answer = label("—")
+        self.answer.setStyleSheet('font:600 39px "Segoe UI"; color:#1d1d20;')
+        self.unit = label("Hz", 18, MUTED)
+        self.unit.setContentsMargins(0, 11, 0, 0)
+        readout.addWidget(self.answer, 0, Qt.AlignmentFlag.AlignBaseline)
+        readout.addWidget(self.unit, 0, Qt.AlignmentFlag.AlignBaseline)
+        readout.addStretch()
+        metrics.addLayout(readout)
+        self.rules = label("", 13, MUTED)
+        self.rules.setWordWrap(True)
+        metrics.addWidget(self.rules)
+        metrics.addSpacing(6)
+        table = QGridLayout()
+        table.setContentsMargins(0, 0, 0, 0)
+        table.setHorizontalSpacing(9)
+        table.setVerticalSpacing(6)
+        self.cells = []
+        for i in range(5):
+            values = ["窗", "时间 / s", "频率 / Hz", "得分"] if i == 0 else [""]*4
+            items = []
+            for j, value in enumerate(values):
+                item = label(value, 12 if not i else 14, MUTED if not i else INK)
+                item.setMinimumHeight(20)
+                item.setAlignment(Qt.AlignmentFlag.AlignVCenter |
+                                  (Qt.AlignmentFlag.AlignLeft if j < 2 else Qt.AlignmentFlag.AlignRight))
+                table.addWidget(item, 0 if i == 0 else i+1, j)
+                items.append(item)
+            if i:
+                self.cells.append(items)
+        table.addWidget(divider(), 1, 0, 1, 4)
+        table.setColumnStretch(0, 1)
+        table.setColumnStretch(1, 5)
+        table.setColumnStretch(2, 3)
+        table.setColumnStretch(3, 3)
+        metrics.addLayout(table)
+        metrics.addStretch()
+        self.outcome = label("", 13, MUTED)
+        self.outcome.setWordWrap(True)
+        self.result_info = label("", 13, MUTED)
+        self.result_info.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        metrics.addWidget(self.result_info)
+        metrics.addWidget(self.outcome)
+        return metrics
+
+    def current_plan(self):
+        p = deepcopy(self.plan)
+        if len(sources(p)) == 1:
+            sources(p)[0].update(file=self.files.currentData(), trial=self.trial.value())
+        p["algorithm"] = select_algorithm(p, self.algorithms.currentData())
+        configs = {entry["id"]: entry for entry in p["feedback"]}
+        enabled = [check.property("module") for check in self.checks if check.isChecked()]
+        p["feedback"] = [configs.get(k, {"id": k, "config": {}}) for k in enabled]
+        return p
+
+    def load(self, plan, path=None, dirty=False):
+        validate(plan, self.registry)
+        files = sources(plan)
+        first = files[0]
+        source = Path(first["file"])
+        self.loading = True
+        self.plan = deepcopy(plan)
+        self.files.clear()
+        for file in sorted(set(source.parent.glob("target_*.mat")) | {source}):
+            self.files.addItem(file.name, str(file))
+        self.files.setCurrentIndex(self.files.findData(str(source)))
+        # Only the bundled recordings have a known count. Let the reader check
+        # external files without the spin box silently selecting another trial.
+        self.trial.setRange(1, 15 if source.parent == SAMPLES else max(9999, first["trial"]))
+        self.trial.setValue(first["trial"])
+        alg = plan["algorithm"]
+        self.algorithms.setCurrentIndex(self.algorithms.findData(alg["id"]) if alg else self.algorithms.count()-1)
+        selected = {item["id"] for item in plan["feedback"]}
+        for check in self.checks:
+            check.setChecked(check.property("module") in selected)
+        if path is None and plan == read_plan():
+            path = DEFAULT_PLAN
+        key = str(path) if path else ""
+        if hasattr(self, "plan_index"):
+            self.chooser.setItemText(self.plan_index, self.chooser.itemText(self.plan_index).removesuffix("  *"))
+        draft = self.chooser.findData("")
+        if draft >= 0:
+            self.chooser.removeItem(draft)
+        i = self.chooser.findData(key)
+        if i < 0:
+            i = self.chooser.count()
+            self.chooser.addItem(plan["name"], key)
+        self.plan_index = i
+        self.chooser.setCurrentIndex(i)
+        self.loading = False
+        self.dirty = dirty
+        self.invalidate()
+
+    def changed(self):
+        if not self.loading:
+            self.dirty = True
+            self.invalidate()
+
+    def discard_ok(self):
+        return not self.dirty or QMessageBox.question(
+            self, "未保存的方案", "切换方案将放弃当前更改，继续吗？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
+
+    def switch_plan(self, i):
+        self.chooser.setCurrentIndex(self.plan_index)
+        if i != self.plan_index and self.discard_ok():
+            path = self.chooser.itemData(i)
+            self.open_path(Path(path) if path else DEFAULT_PLAN)
+
+    def open_path(self, path):
+        try:
+            self.load(read_plan(path), path)
+        except (ValueError, KeyError, OSError, TypeError) as exc:
+            QMessageBox.warning(self, "无法打开方案", str(exc))
+
+    def open_plan(self):
+        path, _ = QFileDialog.getOpenFileName(self, "打开实验方案", str(self.library), "实验方案 (*.json)")
+        if path and self.discard_ok():
+            self.open_path(Path(path))
+
+    def edit(self, new=False):
+        plan = read_plan() if new else self.current_plan()
+        if new:
+            plan["name"] = "新建 SSVEP 方案"
+        dialog = PlanEditor(plan, self)
+        if dialog.exec() and (not new or self.discard_ok()):
+            self.load(dialog.plan, dirty=True)
+        dialog.deleteLater()
+
+    def save_to(self, path):
+        if path.resolve() in BUILTIN_PLANS:
+            raise ValueError("请另存为新文件，保留内置方案")
+        plan = self.current_plan()
+        save_plan(plan, path)
+        self.load(read_plan(path), path)
+        self.path.setText(f"方案已保存   /   {path.name}")
+
+    def save_as(self):
+        try:
+            self.library.mkdir(parents=True, exist_ok=True)
+            path, _ = QFileDialog.getSaveFileName(self, "保存实验方案", str(self.library),
+                                                  "实验方案 (*.json)")
+            if path:
+                self.save_to(Path(path))
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "保存失败", str(exc))
+
+    def open_folder(self):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.session.directory)))
+
+    def controls(self, active):
+        single = len(sources(self.plan)) == 1
+        for control in self.quick:
+            control.setVisible(single)
+        self.plan_info.setVisible(not single)
+        if not active:
+            self.progress.setText("文件回放   ·   外设发送已关闭")
+        self.button.setObjectName("stop" if active else "primary")
+        self.button.setIcon(icon("stop", "#c32428") if active else icon("play", "white"))
+        self.button.style().unpolish(self.button)
+        self.button.style().polish(self.button)
+        for control in (self.pause_button, self.redo_button, self.more):
+            control.setVisible(active)
+        for control in self.inputs:
+            control.setEnabled(not active)
+        self.display_button.setEnabled(not active and bool(self.plan["paradigm"]))
+        self.rating_bar.hide()
+        self.note.show()
+        if not active and not single:
+            cfg = self.plan["paradigm"].get("config", {})
+            self.plan_info.setText(f"{len(sources(self.plan))} 个试次  ·  提示 {cfg.get('cue_s', 0):g} s"
+                                   f"  ·  休息 {cfg.get('rest_s', 0):g} s")
+
+    def clear_result(self):
+        self.answer.setText("—")
+        self.unit.setVisible(self.algorithms.currentData() is not None)
+        self.result_info.clear()
+        self.clock.setText("0.00 s")
+        self.note.setText("编号对应被试屏幕，数值下方显示当前窗得分。")
+        self.outcome.setText("等待首个完整窗口")
+        for row in self.cells:
+            for cell in row:
+                cell.clear()
+
+    def invalidate(self):
+        from core.eeg_sources import NAKANISHI_FREQUENCIES
+        self.enable_flicker = False
+        self.display_label()
+        self.clear_result()
+        self.controls(False)
+        self.chooser.setItemText(self.plan_index, self.plan["name"] + ("  *" if self.dirty else ""))
+        self.title.setText(self.plan["name"])
+        self.title.setToolTip(self.plan["name"])
+        self.targets.reset(NAKANISHI_FREQUENCIES)
+        self.wave.session = None
+        self.wave.update()
+        self.state.setText("等待回放")
+        algorithm = select_algorithm(self.plan, self.algorithms.currentData())
+        self.rules.setVisible(uses_confirmation(algorithm))
+        if uses_confirmation(algorithm):
+            config = algorithm.get("config", {})
+            self.rules.setText(f"连续 {config.get('confirmations', 3)} 窗同频   ·   每窗得分 ≥ "
+                               f"{config.get('threshold', .4):.3g}")
+        self.meta.setText(f"窗长 {self.plan['window_s']:g} s   ·   步长 {self.plan['step_s']:g} s")
+        self.path.setText("方案已修改，点击“另存为”保存" if self.dirty else "记录将在回放时自动保存")
+        self.folder.setEnabled(False)
+        self.history.setEnabled(False)
+        self.button.setText("开始实验")
+
+    def display_label(self):
+        mode = {"window": "窗口", "fullscreen": "全屏", "off": "仅操作台"}[self.display_mode]
+        enabled = self.enable_flicker or (self.session and not self.session.done and self.participant.flicker)
+        self.screen_name.setText(mode + (" · 闪烁" if enabled else ""))
+        self.display_button.setAccessibleName("被试屏幕 " + self.screen_name.text())
+
+    def configure_display(self):
+        dialog = DisplaySettings(self, self.display_mode, self.display_screen, self.enable_flicker)
+        if dialog.exec():
+            self.display_mode = dialog.mode.currentData()
+            self.display_screen = dialog.screen.currentData()
+            self.enable_flicker = dialog.flicker.isChecked() and not self.headless
+            self.display_label()
+        dialog.deleteLater()
+
+    def pause_display(self):
+        if self.session and not self.session.paused and not self.session.done:
+            self.operate("pause")
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.pause_display()
+        elif (self.session and self.session.phase == "rating" and not event.isAutoRepeat()
+              and event.text() in ("1", "2", "3", "4", "5")):
+            self.rate_fatigue(int(event.text()))
+        else:
+            super().keyPressEvent(event)
+
+    def rate_fatigue(self, value):
+        if self.session and self.session.phase == "rating":
+            self.session.rate_fatigue(value)
+            self.tick()
+
+    def setup_display(self, requested):
+        view, s = self.participant, self.session
+        self.show_participant = bool(s.paradigm) and self.display_mode != "off"
+        view.frames.clear()
+        self.captured = set()
+        view.flicker = bool(requested and self.show_participant and not self.headless)
+        if self.show_participant:
+            if self.display_screen not in QApplication.screens():
+                raise ValueError("显示器已变更，请重新选择被试屏幕")
+            view.frequencies = s.replay.info.frequencies
+            if not view.frequencies:
+                raise ValueError("信号缺少候选频率，请改用仅操作台回放")
+            view.columns = getattr(s.paradigm, "columns", 4)
+            view.contrast = getattr(s.paradigm, "contrast", .6)
+            view.phase_step = getattr(s.paradigm, "phase_step_deg", 0)
+            if view.flicker:
+                check_refresh(view.frequencies, self.display_screen.refreshRate())
+        self.display_label()
+
+    def toggle(self):
+        if self.session and not self.session.done:
+            self.stop()
+            return
+        try:
+            self.session = None
+            self.show_participant = False
+            requested = self.enable_flicker
+            self.invalidate()
+            s = self.session = Session(self.current_plan(), self.output, self.registry, self.subject.text().strip())
+            self.setup_display(requested)
+            self.controls(True)
+            self.wave.session = s
+            self.path.setText(f"记录   /   {s.directory.name}")
+            self.button.setText("结束实验")
+            self.meta.setText(f"通道 1 / {len(s.replay.info.channels)}   ·   {s.rate:g} Hz   ·   "
+                              f"窗长 {s.width/s.rate:g} s   ·   步长 {s.step/s.rate:g} s")
+            self.start_attempt()
+        except Exception as exc:
+            self.stop(exc)
+
+    def start_attempt(self):
+        self.clear_result()
+        s = self.session
+        self.last_component = None
+        if self.show_participant:
+            view = self.participant
+            view.present("blank")
+            if not view.isVisible():
+                view.open_on(self.display_screen, self.display_mode)
+                if self.headless:
+                    view.resize(960, 680)
+            view.execution = s.execution
+        self.wave.update()
+        self.targets.reset(s.replay.info.frequencies)
+        self.pause_button.setText("暂停")
+        self.pause_button.setIcon(icon("pause", INK))
+        self.redo_button.setEnabled(bool(s.paradigm))
+        self.more.setEnabled(True)
+        self.invalid_action.setEnabled(True)
+        self.skip_action.setEnabled(bool(s.paradigm))
+        if not s.algorithm:
+            self.outcome.setText("仅回放原始信号")
+        self.start_time = time.perf_counter()
+        self.next_console_draw = self.start_time
+        if self.show_participant:
+            view.onset = self.start_time + (s.cue + s.replay.onset) / s.rate
+            view.end = self.start_time + (s.cue + s.total) / s.rate
+        self.update_phase()
+        self.timer.start(2 if self.fast else 16)
+
+    def update_phase(self):
+        s = self.session
+        target = s.replay.target_hz
+        cue = s.phase == "cue"
+        self.targets.cue = target if cue else None
+        self.targets.update()
+        info = f"离线回放  ·  试次 {s.index+1}/{len(s.trials)}  ·  第 {s.attempt} 次执行"
+        if target is not None:
+            info += f"    ·    目标 {target:g} Hz"
+        self.progress.setText(info + ("    ·    无效" if s.invalid else ""))
+        self.rating_bar.setVisible(s.phase == "rating")
+        self.note.setVisible(s.phase != "rating")
+        if s.phase == "component":
+            step = s.component
+            text = f"{NAMES[step.kind]}   {(step.end-s.clock)/s.rate:.1f} s"
+            if step != self.last_component:
+                self.last_component = step
+                if step.kind == "tone":
+                    self.play_sound(tone_file(s.directory, "prompt.wav", 440))
+        elif s.phase == "rating":
+            text = f"评分   {(s.rating_end-s.clock)/s.rate:.1f} s"
+        elif cue:
+            text = f"提示   {(s.cue-s.clock)/s.rate:.1f} s"
+        elif s.phase == "rest":
+            text = f"休息   {(s.rest_end-s.clock)/s.rate:.1f} s"
+        elif s.phase == "feedback":
+            text = "已确认"
+        else:
+            text = "解码中" if s.algorithm else "回放中"
+        self.state.setText(text)
+        if self.show_participant:
+            self.present()
+
+    def present(self):
+        s, view = self.session, self.participant
+        if s.phase == "component":
+            step = s.component
+            if step.kind == "text":
+                view.present("text", step.text)
+            else:
+                view.present("fixation")
+        elif s.phase == "cue" and s.replay.target_hz is not None:
+            view.present("cue", s.replay.target_hz)
+        elif s.phase == "running" and s.position < s.total and (view.flicker or s.position >= s.replay.onset):
+            view.present("grid")
+        elif s.phase == "feedback" and self.targets.selected is not None:
+            view.present("feedback", self.targets.selected)
+        elif s.phase == "rating":
+            view.present("rating")
+        elif s.phase == "rest":
+            view.present("text", "请休息")
+        else:
+            view.present("fixation")
+        if self.headless:
+            key = s.component.kind if s.phase == "component" else s.phase
+            if key == "running" and view.scene != "grid":
+                return
+            if key not in self.captured:
+                if not view.grab().save(str(s.directory / f"subject-{key}.png")):
+                    raise OSError("被试画面保存失败")
+                self.captured.add(key)
+
+    def operate(self, action):
+        s = self.session
+        if not s or s.done:
+            return
+        try:
+            if action == "mark_invalid":
+                s.mark_invalid()
+                self.invalid_action.setEnabled(False)
+                self.update_phase()
+                return
+            self.timer.stop()
+            self.stop_sound()
+            getattr(s, action)()
+            if s.done:
+                self.stop()
+            elif s.paused:
+                self.participant.dismiss()
+                self.rating_bar.hide()
+                self.note.show()
+                self.pause_button.setText("继续")
+                self.pause_button.setIcon(icon("play", INK))
+                self.redo_button.setEnabled(False)
+                self.more.setEnabled(False)
+                self.state.setText("已暂停")
+                self.targets.reset(s.replay.info.frequencies)
+                self.result_info.setText("本次执行已中断，已保存原始数据")
+                self.outcome.setText("继续时从本试次开头重做" if s.paradigm else "继续时从新样本重新取窗")
+            else:
+                self.start_attempt()
+        except Exception as exc:
+            self.stop(exc)
+
+    def tick(self):
+        s = self.session
+        if not s or s.paused or s.done:
+            return
+        try:
+            if self.show_participant and self.participant.flicker and self.participant.screen() != self.display_screen:
+                self.operate("pause")
+                self.path.setText("被试屏幕已变化，已暂停刺激。请结束后重新选择显示器。")
+                return
+            if self.fast:
+                cursor = s.next_tick()
+            else:
+                cursor = int((time.perf_counter() - self.start_time) * s.rate)
+            execution = s.execution
+            for event in s.advance(cursor):
+                if event["event"] == "prediction":
+                    self.show_prediction(event)
+                if event["event"] == "feedback":
+                    self.apply_feedback(event["payload"])
+            if s.execution != execution:
+                self.start_attempt()
+                return
+            if self.show_participant and self.participant.flicker and s.phase == "running":
+                # The operator waveform can yield to the stimulus. Never throttle
+                # the sample clock, inference, cue transitions or decision feedback.
+                now = time.perf_counter()
+                if self.participant.scene == "grid" and now < self.next_console_draw:
+                    return
+                self.next_console_draw = now + .1
+            self.clock.setText(f"{s.position/s.rate:.2f}  /  {s.total/s.rate:.2f} s")
+            self.wave.update()
+            if s.done:
+                self.stop()
+            else:
+                self.update_phase()
+        except Exception as exc:
+            self.stop(exc)
+
+    def show_prediction(self, event):
+        s = self.session
+        self.targets.scores = event["details"].get("scores", [])
+        self.targets.update()
+        recent = s.windows[-len(self.cells):]
+        for i, (row, prediction) in enumerate(zip(self.cells, recent), len(s.windows)-len(recent)+1):
+            interval = f"{prediction['start']/s.rate:.2f} – {prediction['end']/s.rate:.2f}"
+            score = prediction["score"]
+            value = prediction["value"]
+            text = f"{value:g}" if isinstance(value, (int, float)) else "—"
+            for cell, col in zip(row, (str(i), interval, text, f"{score:.3f}" if score is not None else "—")):
+                cell.setText(col)
+        progress = f"已解码 {len(s.windows)} 窗"
+        if "streak" in event["details"]:
+            progress += f"   ·   连续命中 {event['details']['streak']} 窗"
+        self.outcome.setText(progress)
+        self.note.setText(f"样本区间  [{event['start']}, {event['end']})   ·   推理耗时 {event['inference_ms']:.1f} ms")
+        if event["decision"] is not None:
+            self.answer.setText(str(event["decision"]))
+            self.state.setText("已确认")
+            self.outcome.setText(f"第 {len(s.windows)} 窗确认   ·   信号时间 {event['end']/s.rate:.3f} s")
+
+    def apply_feedback(self, payload):
+        if payload["kind"] == "highlight":
+            self.targets.selected = payload["frequency"]
+            self.targets.update()
+        elif payload["kind"] == "sound":
+            self.play_sound(payload)
+        enabled = [box.text() for box in self.checks if box.isChecked()]
+        self.result_info.setText("反馈预览    " + "   /   ".join(enabled))
+
+    def play_sound(self, payload):
+        if not self.headless and sys.platform == "win32":
+            import winsound
+            winsound.PlaySound(str(self.session.directory / payload["file"]),
+                               winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+            self.sound_until = time.perf_counter() + .18
+
+    def stop_sound(self):
+        if time.perf_counter() < self.sound_until:
+            import winsound
+            winsound.PlaySound(None, 0)
+        self.sound_until = 0
+
+    def stop(self, error=None):
+        self.timer.stop()
+        self.participant.dismiss()
+        s = self.session
+        if s and not s.done:
+            self.stop_sound()
+            try:
+                s.finish("failed" if error else "stopped", str(error) if error else None)
+            except Exception as exc:
+                error = exc
+        self.display_label()
+        if s and self.show_participant:
+            try:
+                s.record.save("presentation.json", self.participant.report(self.display_mode, self.headless))
+            except OSError as exc:
+                error = error or exc
+        self.controls(False)
+        self.button.setText("再次回放")
+        if error:
+            self.state.setText("回放失败")
+            self.path.setText(str(error))
+            if self.headless:
+                print(repr(error))
+                QApplication.exit(1)
+            return
+        self.folder.setEnabled(True)
+        self.history.setEnabled(True)
+        complete = s.summary["status"] == "complete"
+        self.state.setText("回放完成" if complete else "已停止")
+        if s.last_decision is None:
+            self.unit.hide()
+            self.answer.setText("未确认" if s.algorithm else "解码关闭")
+        self.path.setText(f"有效试次 {s.summary['valid_trials']} / {len(s.trials)}   ·   "
+                          f"{len(s.attempts)} 次执行   ·   {s.summary['samples']:,} 个采样点   ·   "
+                          f"{s.summary['windows']} 次推理   ·   {s.summary['feedback']} 次反馈")
+        self.centralWidget().layout().activate()
+        if not self.grab().save(str(s.directory / "preview.png")):
+            self.path.setText(f"预览图保存失败，记录目录 {s.directory}")
+            if self.headless:
+                print(self.path.text())
+                QApplication.exit(1)
+            return
+        if self.headless:
+            print(json.dumps(dict(directory=str(s.directory), **s.summary), ensure_ascii=False))
+            QApplication.exit(0)
+
+    def closeEvent(self, event):
+        if self.session and not self.session.done:
+            self.stop()
+        event.accept()

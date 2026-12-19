@@ -1,0 +1,63 @@
+{
+  "name": "SSVEP 被试呈现与评分",
+  "paradigm": {
+    "id": "ssvep_selection",
+    "config": {
+      "cue_s": 1,
+      "rest_s": 1,
+      "before": [
+        {
+          "kind": "text",
+          "text": "请注视蓝框提示的目标",
+          "seconds": 1.5
+        },
+        {
+          "kind": "fixation",
+          "seconds": 0.75
+        },
+        {
+          "kind": "tone",
+          "seconds": 0.25
+        }
+      ],
+      "rating_s": 5,
+      "columns": 4,
+      "contrast": 0.6
+    }
+  },
+  "window_s": 2,
+  "step_s": 0.25,
+  "algorithm": {
+    "id": "fbscca",
+    "config": {
+      "threshold": 0.4,
+      "confirmations": 3
+    }
+  },
+  "feedback": [
+    {
+      "id": "target_highlight",
+      "config": {}
+    },
+    {
+      "id": "audio_cue",
+      "config": {
+        "tone_hz": 660
+      }
+    }
+  ],
+  "trials": [
+    {
+      "file": "../../../data/ssvep/Nakanishi2015_S01_by_target/target_03_13.25Hz.mat",
+      "trial": 1
+    },
+    {
+      "file": "../../../data/ssvep/Nakanishi2015_S01_by_target/target_04_9.75Hz.mat",
+      "trial": 1
+    },
+    {
+      "file": "../../../data/ssvep/Nakanishi2015_S01_by_target/target_06_13.75Hz.mat",
+      "trial": 1
+    }
+  ]
+}
