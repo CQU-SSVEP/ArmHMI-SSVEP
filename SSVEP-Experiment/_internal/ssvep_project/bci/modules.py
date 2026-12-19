@@ -69,6 +69,11 @@ class Feedback(Protocol):
     def __call__(self, decision, directory: Path) -> dict: ...
 
 
+def module_file(kind, name, value):
+    """Legacy file parameters are relative to the installed module."""
+    return (ROOT / kind / name / value).resolve()
+
+
 class Registry:
     def __init__(self):
         self.entries = {}
@@ -107,7 +112,7 @@ class Registry:
         config.update(parameters(spec, config))
         for key, field in spec.get("parameters", {}).items():
             if field["type"] == "file":
-                path = (ROOT / kind / name / config[key]).resolve()
+                path = module_file(kind, name, config[key])
                 if not config[key] or not path.is_file():
                     raise ValueError(f"{kind}/{name}.{key} 找不到文件：{config[key] or '请先选择文件'}")
                 config[key] = str(path)

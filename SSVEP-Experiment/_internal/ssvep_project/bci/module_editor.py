@@ -117,11 +117,13 @@ class ModuleEditor(QDialog):
 def show_check(report, parent):
     dialog = QDialog(parent)
     dialog.setWindowTitle("实验前检查")
-    dialog.setMinimumWidth(440)
+    dialog.setMinimumWidth(490)
     layout = QVBoxLayout(dialog)
     layout.setContentsMargins(24, 22, 24, 20)
     layout.setSpacing(14)
-    layout.addWidget(label("检查通过", 21, GREEN, True))
+    notes = report["warnings"]
+    heading, color = ("检查通过，有变更", "#a44b23") if notes else ("检查通过", GREEN)
+    layout.addWidget(label(heading, 21, color, True))
     layout.addWidget(label(f"{report['trials']} 个试次   ·   {report['channels']} 通道   ·   "
                            f"{report['rate']:g} Hz", 15, INK, True))
     layout.addWidget(label(f"窗长 {report['width']} 点   ·   步长 {report['step']} 点", 13, MUTED))
@@ -139,7 +141,16 @@ def show_check(report, parent):
         rows.addRow(label(title, 13, MUTED), label(detail))
     if report["modules"]:
         layout.addWidget(panel)
-    layout.addWidget(label("仅检查数据源和模块初始化。未推理、未发送、未创建记录。", 13, MUTED))
+    info = report["provenance"]
+    identity = label(f"方案 {info['revision'][:12]}   ·   平台 v{info['platform']}   ·   "
+                     f"{len(info['files'])} 个模型或素材文件", 13, INK, True)
+    identity.setToolTip("\n".join(f"{k} · {v['name']} · {v['sha256']}" for k, v in info["files"].items()))
+    layout.addWidget(identity)
+    if notes:
+        detail = label("\n".join(notes), 13, color)
+        detail.setWordWrap(True)
+        layout.addWidget(detail)
+    layout.addWidget(label("已检查信号、文件和模块初始化。未推理、未发送、未创建记录。", 13, MUTED))
     layout.addWidget(button("完成", dialog.accept, True), 0, Qt.AlignmentFlag.AlignRight)
     dialog.exec()
     dialog.deleteLater()

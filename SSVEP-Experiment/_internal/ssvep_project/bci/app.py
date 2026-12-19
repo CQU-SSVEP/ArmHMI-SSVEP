@@ -17,6 +17,7 @@ from .components import NAMES
 from .tones import tone_file
 from .modules import Registry
 from .event_ui import RunMonitor
+from .transfer_ui import ExportDialog, locate_files
 from .markers import AUTOMATIC
 from .presentation import DisplaySettings, Participant, check_refresh
 from .session import Session, preflight
@@ -26,8 +27,8 @@ from .devices.sources import source_kind
 from .values import Values, compact
 from .style import (BLUE, CENTER, CSS, GREEN, INK, MUTED, PAPER, Switch, button, divider,
                     icon, label, scroll, tool)
-from .plans import (BUILTIN_PLANS, DEFAULT_PLAN, SAMPLES, read_plan, save_plan, select_algorithm,
-                    sources, uses_confirmation, validate)
+from .plans import (BUILTIN_PLANS, DEFAULT_PLAN, SAMPLES, plan_file, read_plan, save_plan,
+                    select_algorithm, sources, uses_confirmation, validate)
 
 
 def heading(layout, title):
@@ -196,7 +197,8 @@ class Console(QMainWindow):
         self.timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.timer.timeout.connect(self.tick)
         self.inputs = [self.files, self.trial, self.algorithms, *self.checks, self.chooser, self.display_button,
-                       self.new, self.edit_button, self.open_button, self.save_button, self.subject,
+                       self.new, self.edit_button, self.open_button, self.save_button, self.export_button,
+                       self.subject,
                        self.parameters_button, self.check_button]
         self.loading = True
         for control in (self.files, self.algorithms):
@@ -205,10 +207,11 @@ class Console(QMainWindow):
         for check in self.checks:
             check.toggled.connect(self.changed)
         self.chooser.activated.connect(self.switch_plan)
-        for file in (*BUILTIN_PLANS, *sorted(self.library.glob("*.json"))):
-            self.chooser.addItem(file.stem, str(file))
+        for file in (*BUILTIN_PLANS, *sorted(self.library.glob("*.json")),
+                     *sorted(self.library.glob("*/experiment.json"))):
+            self.chooser.addItem(file.parent.name if file.name == "experiment.json" else file.stem, str(file))
             try:
-                self.chooser.setItemText(self.chooser.count()-1, read_plan(file)["name"])
+                self.chooser.setItemText(self.chooser.count()-1, read_plan(file, allow_missing=True)["name"])
             except (OSError, ValueError):
                 pass
         self.load(plan, plan_path)
@@ -250,7 +253,8 @@ class Console(QMainWindow):
         self.new = tool("plus", "新建方案", lambda: self.edit(True))
         self.open_button = tool("folder", "打开方案", self.open_plan)
         self.save_button = tool("save", "另存为", self.save_as)
-        for control in (self.new, self.open_button, self.save_button):
+        self.export_button = tool("export", "导出方案目录", self.export_plan)
+        for control in (self.new, self.open_button, self.save_button, self.export_button):
             actions.addWidget(control)
         c.addLayout(actions)
         self.chooser = QComboBox()
@@ -588,6 +592,8 @@ class Console(QMainWindow):
             self.chooser.addItem(plan["name"], key)
         self.plan_index = i
         self.chooser.setCurrentIndex(i)
+        if path:
+            self.chooser.setItemData(i, str(path), Qt.ItemDataRole.ToolTipRole)
         self.loading = False
         self.dirty = dirty
         self.invalidate()
@@ -621,7 +627,13 @@ class Console(QMainWindow):
 
     def open_path(self, path):
         try:
-            self.load(read_plan(path), path)
+            path = plan_file(path)
+            plan = read_plan(path, allow_missing=True)
+            changed = locate_files(plan, self.registry, self)
+            if changed is not None:
+                self.load(plan, path, dirty=changed)
+                if changed:
+                    self.path.setText("已重新定位文件。请检查方案并导出到新目录。")
         except (ValueError, KeyError, OSError, TypeError) as exc:
             QMessageBox.warning(self, "无法打开方案", str(exc))
 
@@ -650,9 +662,15 @@ class Console(QMainWindow):
 
     def check_plan(self):
         try:
+            plan = self.current_plan()
+            changed = locate_files(plan, self.registry, self)
+            if changed is None:
+                return
+            if changed:
+                self.load(plan, dirty=True, keep_drafts=True)
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
             try:
-                report = preflight(self.current_plan(), self.registry)
+                report = preflight(plan, self.registry)
             finally:
                 QApplication.restoreOverrideCursor()
         except Exception as exc:
@@ -678,6 +696,16 @@ class Console(QMainWindow):
                 self.save_to(Path(path))
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "保存失败", str(exc))
+
+    def export_plan(self):
+        dialog = ExportDialog(self.current_plan(), self)
+        if dialog.exec():
+            path = dialog.path
+            if path.parent.parent == self.library:
+                self.chooser.addItem(f"{dialog.plan['name']}  ·  {path.parent.name}", str(path))
+            self.path.setText(f"方案已导出   /   {path.parent.name} / experiment.json")
+            self.path.setToolTip(str(path))
+        dialog.deleteLater()
 
     def open_folder(self):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.session.directory)))
@@ -764,6 +792,7 @@ class Console(QMainWindow):
         source = self.files.currentData()
         prefix = f"{source['rate']} Hz   ·   " if self.simulated else ""
         self.meta.setText(prefix + f"窗长 {self.plan['window_s']:g} s   ·   步长 {self.plan['step_s']:g} s")
+        self.path.setToolTip("")
         self.path.setText("方案已修改，点击“另存为”保存" if self.dirty else "记录将在回放时自动保存")
         self.folder.setEnabled(False)
         self.history.setEnabled(False)
@@ -858,6 +887,11 @@ class Console(QMainWindow):
             self.controls(True)
             self.wave.session = s
             self.path.setText(f"记录   /   {s.directory.name}")
+            if s.warnings:
+                if self.headless:
+                    print("；".join(s.warnings), file=sys.stderr)
+                self.path.setText("   ·   ".join(s.warnings))
+                self.path.setToolTip("\n".join(s.warnings))
             self.button.setText("结束实验")
             self.meta.setText(f"通道 1 / {len(s.info.channels)}   ·   {s.rate:g} Hz   ·   "
                               f"窗长 {s.width/s.rate:g} s   ·   步长 {s.step/s.rate:g} s")

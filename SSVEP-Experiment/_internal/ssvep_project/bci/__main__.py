@@ -11,27 +11,33 @@ from .modules import ROOT
 def main():
     parser = argparse.ArgumentParser(description="离线闭环实验 · 文件与模拟信号")
     plans = parser.add_mutually_exclusive_group()
-    plans.add_argument("--plan", type=Path, help="实验配置 JSON")
+    plans.add_argument("--plan", type=Path, help="实验配置 JSON 或方案目录")
     plans.add_argument("--simulate", action="store_true", help="使用内置多通道模拟方案")
     parser.add_argument("--file", type=Path, help="按目标拆分的 MAT 或已记录的 session.h5")
     parser.add_argument("--trial", type=int, metavar="N", help="覆盖方案的试次编号，换文件时默认沿用原编号")
     parser.add_argument("--algorithm", help="算法目录名")
     parser.add_argument("--output", type=Path, default=ROOT.parent / "bci_runs")
+    parser.add_argument("--export-plan", type=Path, help="导出到新目录，不运行实验")
+    parser.add_argument("--include-signals", action="store_true", help="导出时复制外部回放信号")
     parser.add_argument("--check", action="store_true", help="仅检查信号与模块初始化，不回放或创建记录")
     parser.add_argument("--headless", action="store_true", help="离屏运行一次，仅生成声音文件")
     parser.add_argument("--fast", action="store_true", help="加速回放，仅用于离屏验证")
     args = parser.parse_args()
+    if args.include_signals and not args.export_plan:
+        parser.error("--include-signals 只能与 --export-plan 一起使用")
+    if args.check and args.export_plan:
+        parser.error("请先导出，再用 --check 检查目标目录")
     if args.trial is not None and args.trial < 1:
         parser.error("--trial 必须从 1 开始")
     if args.fast and not args.headless:
         parser.error("--fast 需要 --headless")
     if args.headless:
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
-    from .plans import DEFAULT_PLAN, SIMULATED_PLAN, read_plan, select_algorithm
+    from .plans import DEFAULT_PLAN, SIMULATED_PLAN, plan_file, read_plan, select_algorithm
 
-    path = SIMULATED_PLAN if args.simulate else args.plan or DEFAULT_PLAN
+    path = plan_file(SIMULATED_PLAN if args.simulate else args.plan or DEFAULT_PLAN)
     try:
-        plan = read_plan(path)
+        plan = read_plan(path, allow_missing=bool(args.file))
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     if (args.file or args.trial) and "trials" in plan:
@@ -42,6 +48,18 @@ def main():
         plan["source"]["trial"] = args.trial
     if args.algorithm:
         plan["algorithm"] = select_algorithm(plan, args.algorithm)
+    if args.export_plan:
+        from .portable import export_plan
+        try:
+            exported = export_plan(plan, args.export_plan, include_signals=args.include_signals)
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
+        print(exported)
+        if not args.include_signals:
+            from .plans import SAMPLES, sources
+            if any("file" in x and Path(x["file"]).parent != SAMPLES for x in sources(plan)):
+                print("外部信号未复制。请在目标电脑重新选择，或用 --include-signals 导出。", file=sys.stderr)
+        return 0
     if args.check:
         from .session import preflight
         try:
