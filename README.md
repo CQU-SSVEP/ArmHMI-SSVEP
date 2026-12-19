@@ -10,6 +10,20 @@
 
 首次安装、无界面运行和复查记录见[离线实验说明](SSVEP-Experiment/_internal/ssvep_project/bci/README.md)。另见[架构与模块接入](ARCHITECTURE.md)和[需求与验收场景](REQUIREMENTS.md)。
 
+## 开发流程
+
+```mermaid
+flowchart TD
+    A[从 GitHub 拉取最新 main] --> B[创建个人开发分支]
+    B --> C[开发与测试]
+    C --> D[提交 PR 到 main]
+    D --> E[AI 审查与试跑]
+    E -->|通过| F[合并到 main]
+    E -->|未通过| C
+```
+
+所有改动都走 PR。负责人授权后，AI 才能审查和试跑待合并版本。需要修改时，继续推送到原个人分支，更新同一个 PR。
+
 **开发自己的算法、范式或反馈**　先读 [AI Agent 工作约定](AGENTS.md)和[模块开发指南](SSVEP-Experiment/_internal/ssvep_project/bci/DEVELOPMENT.md)。生成器会在一个新目录中建立入口、样例方案、测试和说明。重启后可在界面选择。
 
 ## 原有便携包
