@@ -1,4 +1,5 @@
 """Single-writer offline state machine. Only advance() releases elapsed samples."""
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from copy import deepcopy
@@ -10,10 +11,15 @@ import numpy as np
 
 from . import __version__
 from .devices.sources import open_source, source_kind
+from .markers import AUTOMATIC, marker_table
 from .modules import Prediction, Registry
+from .performance import Performance
 from .parameters import parameters
 from .plans import DEFAULT_PLAN, read_plan, sources, validate
 from .storage.record import Record
+
+HISTORY_LIMIT = 128
+BLOCK_SIZE = 4096
 
 
 def infer(algorithm, window, reset=False):
@@ -34,11 +40,15 @@ class RunSetup:
         self.registry = registry or Registry()
         self.plan = deepcopy(plan)
         validate(self.plan, self.registry)
+        self.markers = marker_table(self.plan, self.registry)
         self.sources = sources(self.plan)
         self.trials = []
         for number, item in enumerate(self.sources, 1):
             try:
-                self.trials.append(open_source(item))
+                source = open_source(item)
+                if hasattr(source, "close"):
+                    resources.callback(source.close)
+                self.trials.append(source)
             except (ValueError, OSError) as exc:
                 raise ValueError(f"第 {number} 项：{exc}") from exc
         self.info = info = self.trials[0].info
@@ -95,22 +105,26 @@ def preflight(plan, registry=None):
         setup = RunSetup(plan, registry, resources)
         return dict(trials=len(setup.trials), rate=setup.rate, channels=len(setup.info.channels),
                     width=setup.width, step=setup.step, modules=setup.versions, parameters=setup.parameters,
-                    reuse_algorithm=setup.reuse, mode="offline", external_output=False)
+                    markers=setup.markers, reuse_algorithm=setup.reuse, mode="offline", external_output=False)
 
 
 class Session(RunSetup):
     """Trial, attempt and source trial numbers are one-based. Sample ranges are [start, end)."""
 
-    def __init__(self, plan, output, registry=None, subject=""):
+    def __init__(self, plan, output, registry=None, subject="", *, clock_mode="manual"):
         self.summary = None
         self.attempts = []
         self.retired = []
         self.feedback_events = []
+        self.recent_markers = deque(maxlen=30)
+        self.marker_count = 0
+        self.source_marker_count = 0
         self.pending = None
         self.index = 0
         self.attempt = 0
         with ExitStack() as stack:
             super().__init__(plan, registry, stack)
+            self.performance = Performance(self.rate, self.step, clock_mode)
             self.retired_resources = stack.enter_context(ExitStack())
             self.cue = round(getattr(self.paradigm, "cue_s", 0) * self.rate)
             self.before = getattr(self.paradigm, "before", ())
@@ -124,11 +138,19 @@ class Session(RunSetup):
                             parameters=self.parameters, reuse_algorithm=self.reuse,
                             onset=self.onset, width=self.width, step=self.step,
                             source_kinds=[source_kind(item) for item in self.sources],
-                            version=__version__, mode="offline", external_output=False)
+                            markers=self.markers, clock=clock_mode, version=__version__,
+                            mode="offline", external_output=False)
             self.record = Record(Path(output), self.source, snapshot)
             self.directory = self.record.directory
             self.resources = stack.pop_all()
-        self._announce()
+        try:
+            self._announce()
+            bind = getattr(self.paradigm, "bind_marker", None)
+            if bind:
+                bind(self.mark)
+        except Exception as exc:
+            self.finish("failed", str(exc))
+            raise
 
     @property
     def done(self):
@@ -149,7 +171,17 @@ class Session(RunSetup):
         self.onset = max(0, self.source.onset - source_start)
         self.total = self.source.sample_count - source_start
         self.next_end = self.onset + self.width
-        self.trace = np.empty(self.total, dtype=self.source.dtype)
+        self.trace_limit = max(1, round(10 * self.rate))
+        self.trace = np.empty(0, dtype=self.source.dtype)
+        self.window_count = 0
+        self.last_decision_end = None
+        self.marker_start = self.marker_count
+        self.onset_pending = source_start == 0 or source_start < self.source.onset
+        recorded = getattr(self.source, "recorded_markers", None)
+        self.source_markers = recorded() if recorded else iter(())
+        self.next_marker = next(self.source_markers, None)
+        while self.next_marker and source_start and self.next_marker[0] <= source_start:
+            self.next_marker = next(self.source_markers, None)
         self.position = self.clock = 0
         self.windows = []
         self.last_decision = None
@@ -188,7 +220,48 @@ class Session(RunSetup):
             self._event("phase", phase=self.phase)
 
     def _event(self, kind, **data):
-        return self.record.event(kind, self.offset+self.position, **self.identity, **data)
+        row = self.record.event(kind, self.offset+self.position, **self.identity, **data)
+        if kind in AUTOMATIC and kind in self.markers:
+            if kind != "feedback" or data["status"] == "preview":
+                self.mark(kind, data.get("module", data.get("status")))
+        return row
+
+    def mark(self, name, value=None):
+        """Emit a configured software marker at the current sample boundary."""
+        if self.done or self.paused or not isinstance(name, str) or not name.strip():
+            raise ValueError(f"当前无法记录 Marker：{name}")
+        if name not in self.markers:
+            return self._event("annotation", name=name, value=value)
+        return self._marker(name, self.position, value)
+
+    def _marker(self, name, position, value=None):
+        spec = self.markers[name]
+        row = self.record.event("marker", self.offset + position, **self.identity, name=name,
+                                code=spec["code"], label=spec["label"], value=value, origin="software")
+        self.marker_count += 1
+        self.recent_markers.append(row)
+        return row
+
+    def _release_markers(self):
+        # Keep source codes and labels independent of the current plan's table.
+        while self.next_marker and self.next_marker[0] <= self.source_start + self.position:
+            if self.onset_pending and self.onset < self.next_marker[0] - self.source_start:
+                self._release_onset()
+            pos, original = self.next_marker
+            row = self.record.event("source_marker", self.offset + pos - self.source_start,
+                                    **self.identity, name=original["name"], code=original["code"],
+                                    label=original["label"], value=original.get("value"), origin="recording",
+                                    source_sample=original["sample"], source_execution=original["execution"])
+            self.recent_markers.append(row)
+            self.source_marker_count += 1
+            self.next_marker = next(self.source_markers, None)
+        if self.onset_pending and self.position >= self.onset:
+            self._release_onset()
+
+    def _release_onset(self):
+        self.onset_pending = False
+        if "onset" in self.markers:
+            self._marker("onset", self.onset)
 
     def _retire(self):
         # Detach the old future before making another attempt eligible for feedback.
@@ -211,6 +284,7 @@ class Session(RunSetup):
                 data = dict(inference_ms=duration, **asdict(result))
             except Exception as exc:
                 data = dict(error=str(exc))
+            self.performance.late += 1
             self.record.event("late_prediction", len(self.record.raw), **identity,
                               start=end-self.width, end=end, **data)
         self.retired = still_running
@@ -219,16 +293,20 @@ class Session(RunSetup):
 
     def _end_attempt(self, status):
         self._retire()
+        self.performance.waiting(0)
         row = dict(**self.identity, start=self.offset, end=self.offset+self.position,
                    source_start=self.source_start, source_trial=self.sources[self.index]["trial"],
                    onset=self.onset, **self.source.annotations,
                    status=status, valid=status == "complete" and not self.invalid,
-                   invalid=self.invalid, decision=self.last_decision, windows=len(self.windows))
+                   invalid=self.invalid, decision=self.last_decision, windows=self.window_count)
         if self.rating_duration and self.ask_rating:
             row["fatigue"] = self.rating
+        self._event("trial_end", status=status, valid=row["valid"])
+        row["marker_range"] = [self.marker_start, self.marker_count]
         self.attempts.append(row)
         self.record.end_attempt(row)
-        self._event("trial_end", status=status, valid=row["valid"])
+        if hasattr(self.source, "close"):
+            self.source.close()
 
     def pause(self):
         if not self.done and not self.paused:
@@ -276,17 +354,29 @@ class Session(RunSetup):
         self._announce()
 
     def _accept(self):
-        result, duration = self.pending.result()
-        self.pending = None
+        pending, self.pending = self.pending, None
         end = self.next_end
-        row = self._event("prediction", start=end-self.width, end=end,
-                          inference_ms=duration, **asdict(result))
+        try:
+            result, duration = pending.result()
+        except Exception as exc:
+            self._event("prediction_error", start=end-self.width, end=end, error=str(exc))
+            raise
+        turnaround = (perf_counter() - self.submitted) * 1000
+        row = self._event("prediction", start=end-self.width, end=end, inference_ms=duration,
+                          turnaround_ms=round(turnaround, 3), dispatch_lag_samples=self.dispatch_lag,
+                          **asdict(result))
+        self.performance.accepted(duration, turnaround, self.dispatch_lag * 1000 / self.rate)
+        self.window_count += 1
         self.windows.append(row)
+        del self.windows[:-HISTORY_LIMIT]
         events = [row]
         self.next_end += self.step
         if result.decision is None:
             return events
         self.last_decision = result.decision
+        self.last_decision_end = end
+        if "decision" in self.markers:
+            self.mark("decision", result.decision)
         if self.paradigm:
             phase = self.paradigm.after_decision(result.decision)
             if phase not in ("feedback", "running"):
@@ -301,8 +391,12 @@ class Session(RunSetup):
             except Exception as exc:
                 self._event("feedback", module=name, window_end=end, error=str(exc), status="failed")
                 raise
-            event = self._event("feedback", module=name, window_end=end, payload=payload, status="preview")
+            elapsed = (perf_counter() - self.submitted) * 1000
+            event = self._event("feedback", module=name, window_end=end, payload=payload,
+                                feedback_ms=round(elapsed, 3), status="preview")
+            self.performance.previewed(elapsed)
             self.feedback_events.append(event)
+            del self.feedback_events[:-HISTORY_LIMIT]
             events.append(event)
         return events
 
@@ -350,6 +444,13 @@ class Session(RunSetup):
         """Clock in samples since the current attempt began, including cue and rest."""
         if self.done or self.paused:
             return []
+        try:
+            return self._advance(position)
+        except Exception as exc:
+            self.finish("failed", str(exc))
+            raise
+
+    def _advance(self, position):
         if self.retired:
             self._collect_late()
         self.clock = max(self.clock, position)
@@ -357,38 +458,62 @@ class Session(RunSetup):
         if self.clock < self.cue:
             return []
         stop = min(self.clock-self.cue, self.total)
-        if stop > self.position:
-            block = self.source.read(self.source_start + self.position, self.source_start + stop)
-            if block.shape != (stop - self.position, len(self.info.channels)):
+        while stop > self.position:
+            end = min(stop, self.position + BLOCK_SIZE)
+            block = self.source.read(self.source_start + self.position, self.source_start + end)
+            if block.shape != (end - self.position, len(self.info.channels)):
                 raise ValueError("数据源返回的采样点数或通道数不符")
             self.record.append(block)
-            self.trace[self.position:stop] = block[:, 0]
-            self.position = stop
+            self.trace = np.concatenate((self.trace, block[:, 0]))[-self.trace_limit:]
+            self.position = end
+        self._release_markers()
+        if self.algorithm and self.phase == "running":
+            self.performance.waiting(max(0, (self.position - self.next_end) // self.step))
         events = self._accept() if self.pending and self.pending.done() else []
         if self.pending is None:
             if self.algorithm and self.phase == "running" and self.next_end <= self.position:
                 # Read only released samples. HDF5 slicing gives the worker an independent array.
                 end = self.offset + self.next_end
                 window = self.record.raw[end-self.width:end]
+                self.dispatch_lag = self.position - self.next_end
+                self.performance.waiting(self.dispatch_lag // self.step)
+                self.submitted = perf_counter()
                 self.pending = self.worker.submit(infer, self.algorithm, window, self.reset_pending)
                 self.reset_pending = False
             elif self.position == self.total:
                 self._after_signal()
+        if self.pending is None:
+            self.performance.waiting(0)
         return events
 
     def finish(self, status="stopped", error=None):
         if self.done:
             return
-        if self.execution > len(self.attempts):
-            self._end_attempt(status)
-        self.phase = status
-        self.summary = dict(status=status, samples=len(self.record.raw),
-                            windows=sum(a["windows"] for a in self.attempts),
-                            decision=self.last_decision, feedback=len(self.feedback_events),
-                            valid_trials=sum(a["valid"] for a in self.attempts),
-                            planned=len(self.trials), attempts=self.attempts, error=error)
         try:
-            self.resources.close()
-            self._collect_late()
+            if self.execution > len(self.attempts):
+                self._end_attempt(status)
+        except Exception as exc:
+            status, error = "failed", str(exc)
+            raise
         finally:
-            self.record.finish(self.summary)
+            self.phase = status
+            self.summary = dict(status=status, samples=len(self.record.raw),
+                                windows=sum(a["windows"] for a in self.attempts),
+                                decision=self.last_decision, feedback=self.performance.feedback.count,
+                                markers=self.marker_count, source_markers=self.source_marker_count,
+                                valid_trials=sum(a["valid"] for a in self.attempts),
+                                planned=len(self.trials), attempts=self.attempts, error=error)
+            try:
+                self.resources.close()
+                self._collect_late()
+            except Exception as exc:
+                self.phase = "failed"
+                self.summary.update(status="failed", error=str(exc))
+                raise
+            finally:
+                try:
+                    self.record.finish(self.summary, self.performance.report())
+                except Exception as exc:
+                    self.phase = "failed"
+                    self.summary.update(status="failed", error=str(exc))
+                    raise

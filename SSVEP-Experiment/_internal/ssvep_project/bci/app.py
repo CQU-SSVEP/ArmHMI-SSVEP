@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
@@ -16,6 +16,8 @@ from PySide6.QtWidgets import (
 from .components import NAMES
 from .tones import tone_file
 from .modules import Registry
+from .event_ui import RunMonitor
+from .markers import AUTOMATIC
 from .presentation import DisplaySettings, Participant, check_refresh
 from .session import Session, preflight
 from .module_editor import ModuleEditor, groups, show_check
@@ -114,7 +116,9 @@ class Waveform(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         s = self.session
         w, h = self.width(), self.height()-22
-        duration = s.total / s.rate if s else 4.0
+        span = min(s.total, s.trace_limit) if s else 1
+        first = max(0, s.position - span) if s else 0
+        duration = span / s.rate if s else 4.0
         p.setPen(QColor("#ececf0"))
         p.setFont(QFont("Segoe UI", 9))
         for j in range(5):
@@ -125,7 +129,9 @@ class Waveform(QWidget):
             p.drawLine(x, 0, x, h)
             p.save()
             p.setPen(QColor(MUTED))
-            p.drawText(min(x+3, w-23), h+17, f"{j} s")
+            stamp = j + (first / s.rate if s else 0)
+            text = f"{stamp:.1f} s" if first else f"{j} s"
+            p.drawText(min(x+3, w-p.fontMetrics().horizontalAdvance(text)), h+17, text)
             p.restore()
         if not s or not s.position:
             p.fillRect(QRectF(w/2 - 106, h/2 - 18, 212, 36), QColor("white"))
@@ -135,23 +141,22 @@ class Waveform(QWidget):
             return
         if s.windows:
             win = s.windows[-1]
-            p.fillRect(QRectF(w * win["start"]/s.total, 0, w*s.width/s.total, h),
+            p.fillRect(QRectF(w * (win["start"]-first)/span, 0, w*s.width/span, h),
                        QColor(27, 103, 238, 17))
-        stride = max(1, s.position // max(1, 2 * w))
-        data = s.trace[:s.position:stride].astype(float, copy=False)
+        stride = max(1, len(s.trace) // max(1, 2 * w))
+        data = s.trace[::stride].astype(float, copy=False)
         ys = (data - np.mean(data)) / max(np.ptp(data), 1.e-12)
         path = QPainterPath()
         for i, value in enumerate(ys):
-            point = QPointF(i*stride*w/s.total, h*(.5 - .70*value))
+            point = QPointF(i*stride*w/span, h*(.5 - .70*value))
             if i:
                 path.lineTo(point)
             else:
                 path.moveTo(point)
         p.setPen(QPen(QColor("#1274e6"), 1.3))
         p.drawPath(path)
-        if s.last_decision is not None:
-            confirmed = next(row for row in reversed(s.windows) if row["decision"] is not None)
-            x = int(w*confirmed["end"]/s.total)
+        if s.last_decision_end is not None and s.last_decision_end >= first:
+            x = int(w*(s.last_decision_end-first)/span)
             p.setPen(QPen(QColor(GREEN), 1.5))
             p.drawLine(x, 0, x, h)
 
@@ -369,6 +374,7 @@ class Console(QMainWindow):
         menu = QMenu(self)
         self.invalid_action = menu.addAction("标记本次无效", lambda: self.operate("mark_invalid"))
         self.skip_action = menu.addAction("跳过当前试次", lambda: self.operate("skip"))
+        self.marker_menu = menu.addMenu("添加标记")
         self.more.setMenu(menu)
         self.check_button = button("实验前检查", self.check_plan, symbol="check")
         top.addWidget(self.check_button)
@@ -434,6 +440,10 @@ class Console(QMainWindow):
         self.path = label("", 13, MUTED)
         self.path.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         footer.addWidget(self.path, 1)
+        self.monitor = None
+        self.monitor_button = button("运行监测", self.show_monitor)
+        self.monitor_button.setObjectName("link")
+        footer.addWidget(self.monitor_button)
         self.history = button("试次记录", lambda: show_history(self.session, self), symbol="history")
         self.folder = button("打开目录", self.open_folder, symbol="folder")
         self.folder.setToolTip("打开记录目录")
@@ -757,6 +767,11 @@ class Console(QMainWindow):
         self.path.setText("方案已修改，点击“另存为”保存" if self.dirty else "记录将在回放时自动保存")
         self.folder.setEnabled(False)
         self.history.setEnabled(False)
+        self.monitor_button.setEnabled(False)
+        if self.monitor is not None:
+            self.monitor.close()
+            self.monitor.deleteLater()
+            self.monitor = None
         self.button.setText("开始实验")
 
     def display_label(self):
@@ -809,6 +824,18 @@ class Console(QMainWindow):
                 check_refresh(view.frequencies, self.display_screen.refreshRate())
         self.display_label()
 
+    def show_monitor(self):
+        if self.monitor is None:
+            self.monitor = RunMonitor(self.session, self)
+        self.monitor.show()
+        self.monitor.raise_()
+
+    def add_marker(self, name):
+        try:
+            self.session.mark(name)
+        except Exception as exc:
+            self.stop(exc)
+
     def toggle(self):
         if self.session and not self.session.done:
             self.stop()
@@ -818,7 +845,15 @@ class Console(QMainWindow):
             self.show_participant = False
             requested = self.enable_flicker
             self.invalidate()
-            s = self.session = Session(self.current_plan(), self.output, self.registry, self.subject.text().strip())
+            s = self.session = Session(self.current_plan(), self.output, self.registry, self.subject.text().strip(),
+                                       clock_mode="fast" if self.fast else "realtime")
+            self.monitor_button.setEnabled(True)
+            self.marker_menu.clear()
+            for name, item in s.markers.items():
+                if name not in AUTOMATIC:
+                    self.marker_menu.addAction(f"{item['code']}  ·  {item['label']}",
+                                               lambda checked=False, key=name: self.add_marker(key))
+            self.marker_menu.menuAction().setVisible(bool(self.marker_menu.actions()))
             self.setup_display(requested)
             self.controls(True)
             self.wave.session = s
@@ -1003,7 +1038,7 @@ class Console(QMainWindow):
         else:
             self.values.set_value(event["value"])
         recent = s.windows[-len(self.cells):]
-        for i, (row, prediction) in enumerate(zip(self.cells, recent), len(s.windows)-len(recent)+1):
+        for i, (row, prediction) in enumerate(zip(self.cells, recent), s.window_count-len(recent)+1):
             interval = f"{prediction['start']/s.rate:.2f} – {prediction['end']/s.rate:.2f}"
             score = prediction["score"]
             value = prediction["value"]
@@ -1013,7 +1048,7 @@ class Console(QMainWindow):
             for cell, col in zip(row, (str(i), interval, text, f"{score:.3f}" if score is not None else "—")):
                 cell.setText(col[:10] + "…" if cell is row[2] and len(col) > 10 else col)
             row[2].setToolTip(str(value))
-        progress = f"已解码 {len(s.windows)} 窗"
+        progress = f"已解码 {s.window_count} 窗"
         if "streak" in event["details"]:
             progress += f"   ·   连续命中 {event['details']['streak']} 窗"
         self.outcome.setText(progress)
@@ -1023,7 +1058,7 @@ class Console(QMainWindow):
             self.answer.setText(answer if len(answer) <= 9 else answer[:8] + "…")
             self.answer.setToolTip(str(event["decision"]))
             self.state.setText("已确认")
-            self.outcome.setText(f"第 {len(s.windows)} 窗确认   ·   信号时间 {event['end']/s.rate:.3f} s")
+            self.outcome.setText(f"第 {s.window_count} 窗确认   ·   信号时间 {event['end']/s.rate:.3f} s")
 
     def apply_feedback(self, payload):
         if payload["kind"] == "text":
@@ -1055,8 +1090,8 @@ class Console(QMainWindow):
         self.timer.stop()
         self.participant.dismiss()
         s = self.session
+        self.stop_sound()
         if s and not s.done:
-            self.stop_sound()
             try:
                 s.finish("failed" if error else "stopped", str(error) if error else None)
             except Exception as exc:
@@ -1069,9 +1104,13 @@ class Console(QMainWindow):
                 error = error or exc
         self.controls(False)
         self.button.setText("再次回放")
+        if self.monitor is not None:
+            self.monitor.refresh()
         if error:
             self.state.setText("回放失败")
             self.path.setText(str(error))
+            self.folder.setEnabled(s is not None)
+            self.history.setEnabled(bool(s and s.summary))
             if self.headless:
                 print(repr(error))
                 QApplication.exit(1)
@@ -1087,6 +1126,9 @@ class Console(QMainWindow):
                           f"{len(s.attempts)} 次执行   ·   {s.summary['samples']:,} 个采样点   ·   "
                           f"{s.summary['windows']} 次推理   ·   {s.summary['feedback']} 次反馈")
         self.centralWidget().layout().activate()
+        if self.fast:
+            # Flush child layouts before capturing a batch run's single rendered frame.
+            QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
         if not self.grab().save(str(s.directory / "preview.png")):
             self.path.setText(f"预览图保存失败，记录目录 {s.directory}")
             if self.headless:
