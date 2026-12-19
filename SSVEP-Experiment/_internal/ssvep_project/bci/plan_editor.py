@@ -188,7 +188,7 @@ class PlanEditor(QDialog):
         for path in sorted(SAMPLES.glob("target_*.mat")):
             self.add_path(path)
         self.source_index = QSpinBox()
-        self.source_index.setRange(1, 9999)
+        self.source_index.setRange(1, max(9999, max(item["trial"] for item in self.items)))
         source = QHBoxLayout()
         source.addWidget(self.file, 1)
         source.addWidget(button("浏览", self.browse))

@@ -1,6 +1,8 @@
 """Exercise the Qt controls through the offline path without playing system audio."""
 import os
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
@@ -19,6 +21,33 @@ from bci.plan_editor import PlanEditor
 
 
 class ConsoleTest(QtCase):
+
+    def test_cli_rejects_trial_zero_before_recording(self):
+        with TemporaryDirectory() as tmp:
+            result = subprocess.run(
+                [sys.executable, "-B", "-m", "bci", "--headless", "--fast",
+                 "--trial", "0", "--output", tmp],
+                capture_output=True, timeout=20,
+            )
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn(b"--trial", result.stderr)
+            self.assertFalse(list(Path(tmp).iterdir()))
+
+    def test_external_trial_number_survives_console_and_editor(self):
+        with TemporaryDirectory() as tmp:
+            source = Path(tmp) / "external.mat"
+            source.touch()
+            plan = read_plan()
+            plan["source"].update(file=str(source), trial=16)
+            ui = Console(plan, Path(tmp), headless=True, fast=True)
+            self.addCleanup(ui.close)
+            self.assertEqual(ui.current_plan()["source"], plan["source"])
+            plan["source"].update(file=str(source.with_suffix(".h5")), trial=10000)
+            source.with_suffix(".h5").touch()
+            ui.load(plan)
+            editor = PlanEditor(ui.current_plan())
+            self.addCleanup(editor.close)
+            self.assertEqual(editor.source(), plan["source"])
 
     def test_feedback_switch_handles_mouse_and_keyboard(self):
         with TemporaryDirectory() as tmp:

@@ -21,7 +21,7 @@ from .session import Session
 from .plan_editor import PlanEditor, show_history
 from .style import (BLUE, CENTER, CSS, GREEN, INK, MUTED, PAPER, Switch, button, divider,
                     icon, label, scroll, tool)
-from .plans import (BUILTIN_PLANS, DEFAULT_PLAN, read_plan, save_plan, select_algorithm,
+from .plans import (BUILTIN_PLANS, DEFAULT_PLAN, SAMPLES, read_plan, save_plan, select_algorithm,
                     sources, uses_confirmation, validate)
 
 
@@ -145,7 +145,8 @@ class Waveform(QWidget):
         p.setPen(QPen(QColor("#1274e6"), 1.3))
         p.drawPath(path)
         if s.last_decision is not None:
-            x = int(w*s.windows[-1]["end"]/s.total)
+            confirmed = next(row for row in reversed(s.windows) if row["decision"] is not None)
+            x = int(w*confirmed["end"]/s.total)
             p.setPen(QPen(QColor(GREEN), 1.5))
             p.drawLine(x, 0, x, h)
 
@@ -502,7 +503,9 @@ class Console(QMainWindow):
         for file in sorted(set(source.parent.glob("target_*.mat")) | {source}):
             self.files.addItem(file.name, str(file))
         self.files.setCurrentIndex(self.files.findData(str(source)))
-        self.trial.setRange(1, 9999 if source.suffix.lower() in {".h5", ".hdf5"} else 15)
+        # Only the bundled recordings have a known count. Let the reader check
+        # external files without the spin box silently selecting another trial.
+        self.trial.setRange(1, 15 if source.parent == SAMPLES else max(9999, first["trial"]))
         self.trial.setValue(first["trial"])
         alg = plan["algorithm"]
         self.algorithms.setCurrentIndex(self.algorithms.findData(alg["id"]) if alg else self.algorithms.count()-1)

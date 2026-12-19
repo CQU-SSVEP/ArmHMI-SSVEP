@@ -16,6 +16,8 @@ def main():
     parser.add_argument("--headless", action="store_true", help="离屏运行一次，仅生成声音文件")
     parser.add_argument("--fast", action="store_true", help="加速回放，仅用于离屏验证")
     args = parser.parse_args()
+    if args.trial is not None and args.trial < 1:
+        parser.error("--trial 必须从 1 开始")
     if args.fast and not args.headless:
         parser.error("--fast 需要 --headless")
     if args.headless:
