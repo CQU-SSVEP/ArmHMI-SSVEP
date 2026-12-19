@@ -43,6 +43,8 @@ def generate(kind, key, name=None):
     templates = Path(__file__).with_name("templates")
     config, checks, expected = EXAMPLES[kind]
     manifest = dict(id=key, name=(name or key).strip() or key, version="0.1.0")
+    if kind == "algorithms":
+        manifest.update(output="frequency", requires_frequencies=True)
     plan = json.loads(DEFAULT_PLAN.read_text(encoding="utf-8"))
     plan["name"] = manifest["name"] + " · 接口试跑"
     plan["source"]["file"] = "@samples/" + Path(plan["source"]["file"]).name

@@ -1,4 +1,5 @@
 """Exercise the Qt controls through the offline path without playing system audio."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -16,8 +17,8 @@ from tests.qt_case import QtCase
 
 from bci.app import Console
 from bci.modules import Registry
-from bci.plans import DEMO_PLAN, read_plan
-from bci.plan_editor import PlanEditor
+from bci.plans import DEMO_PLAN, SIMULATED_PLAN, read_plan, save_plan
+from bci.plan_editor import PlanEditor, SimulationEditor
 
 
 class ConsoleTest(QtCase):
@@ -32,6 +33,26 @@ class ConsoleTest(QtCase):
             self.assertEqual(result.returncode, 2, result.stderr)
             self.assertIn(b"--trial", result.stderr)
             self.assertFalse(list(Path(tmp).iterdir()))
+
+    def test_cli_replacing_file_preserves_trial_unless_explicitly_overridden(self):
+        with TemporaryDirectory() as tmp:
+            plan = read_plan()
+            plan["source"]["trial"] = 7
+            plan.update(algorithm=None, paradigm=None, feedback=[])
+            path = Path(tmp) / "trial7.json"
+            save_plan(plan, path)
+            other = Path(plan["source"]["file"]).with_name("target_04_9.75Hz.mat")
+            for args, expected in (([], 7), (["--trial", "4"], 4)):
+                with self.subTest(expected=expected):
+                    run = subprocess.run(
+                        [sys.executable, "-B", "-m", "bci", "--headless", "--fast",
+                         "--output", tmp, "--plan", str(path), "--file", str(other), *args],
+                        capture_output=True, timeout=20,
+                    )
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    attempt = json.loads(run.stdout)["attempts"][0]
+                    self.assertEqual(attempt["target_hz"], 9.75)
+                    self.assertEqual(attempt["source_trial"], expected)
 
     def test_external_trial_number_survives_console_and_editor(self):
         with TemporaryDirectory() as tmp:
@@ -112,6 +133,66 @@ class ConsoleTest(QtCase):
             ui.save_to(path)
             ui.open_path(path)
             self.assertEqual(ui.current_plan(), plan)
+
+    def test_simulated_controls_round_trip_and_switch_to_file(self):
+        with TemporaryDirectory() as tmp:
+            plan = read_plan(SIMULATED_PLAN)
+            ui = Console(plan, Path(tmp), headless=True, fast=True, plan_path=SIMULATED_PLAN)
+            self.addCleanup(ui.close)
+            ui.show()
+            self.assertEqual(ui.current_plan(), plan)
+            dialog = PlanEditor(plan, ui)
+            self.assertEqual(dialog.source(), plan["source"])
+
+            def change(editor):
+                editor.fields["channels"].setValue(3)
+                editor.fields["duration_s"].setValue(2)
+                return True
+
+            with patch.object(SimulationEditor, "exec", change):
+                dialog.simulate()
+            dialog.apply()
+            ui.load(dialog.plan, dirty=True)
+            path = Path(tmp) / "custom.json"
+            ui.save_to(path)
+            self.assertEqual(read_plan(path)["source"]["channels"], 3)
+            self.assertFalse(ui.display_button.isEnabled())
+            ui.button.click()
+            self.complete(ui)
+            self.assertEqual(len(ui.values.value), 3)
+            self.assertEqual(ui.session.summary["samples"], 512)
+            self.assertTrue(ui.unit.isHidden())
+            self.assertTrue(ui.targets.isHidden())
+            self.assertFalse(ui.values.isHidden())
+            self.assertNotIn("Hz", ui.prediction_header.text())
+            self.assertIn("维", ui.result_info.text())
+            file = read_plan()["source"]["file"]
+            ui.files.setCurrentIndex(ui.files.findData(file))
+            self.assertEqual(ui.current_plan()["source"], dict(file=file, trial=1))
+            ui.button.click()
+            self.complete(ui)
+            self.assertEqual(len(ui.values.value), 8)
+            self.assertEqual(ui.session.summary["samples"], 1114)
+            ui.open_path(path)
+            self.assertEqual(ui.current_plan(), dialog.plan)
+
+    def test_returning_to_simulation_restores_compatible_algorithm(self):
+        with TemporaryDirectory() as tmp:
+            plan = read_plan(SIMULATED_PLAN)
+            ui = Console(plan, Path(tmp), headless=True, fast=True, plan_path=SIMULATED_PLAN)
+            self.addCleanup(ui.close)
+            path = Path(tmp) / "simulation.json"
+            for algorithm in (plan["algorithm"], None):
+                with self.subTest(algorithm=algorithm):
+                    original = dict(plan, algorithm=algorithm)
+                    ui.load(original)
+                    ui.files.setCurrentIndex(ui.files.findData(read_plan()["source"]["file"]))
+                    ui.algorithms.setCurrentIndex(ui.algorithms.findData("fbscca"))
+                    self.assertEqual(ui.current_plan()["algorithm"]["id"], "fbscca")
+                    ui.files.setCurrentIndex(0)
+                    self.assertEqual(ui.current_plan(), original)
+                    ui.save_to(path)
+                    self.assertEqual(read_plan(path), original)
 
     def test_stop_switch_replay(self):
         with TemporaryDirectory() as tmp:

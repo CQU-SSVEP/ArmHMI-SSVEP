@@ -7,10 +7,12 @@ from .modules import ROOT
 
 
 def main():
-    parser = argparse.ArgumentParser(description="SSVEP 文件回放闭环")
-    parser.add_argument("--plan", type=Path, help="实验配置 JSON")
+    parser = argparse.ArgumentParser(description="离线闭环实验 · 文件与模拟信号")
+    plans = parser.add_mutually_exclusive_group()
+    plans.add_argument("--plan", type=Path, help="实验配置 JSON")
+    plans.add_argument("--simulate", action="store_true", help="使用内置多通道模拟方案")
     parser.add_argument("--file", type=Path, help="按目标拆分的 MAT 或已记录的 session.h5")
-    parser.add_argument("--trial", type=int, metavar="N")
+    parser.add_argument("--trial", type=int, metavar="N", help="覆盖方案的试次编号，换文件时默认沿用原编号")
     parser.add_argument("--algorithm", help="算法目录名")
     parser.add_argument("--output", type=Path, default=ROOT.parent / "bci_runs")
     parser.add_argument("--headless", action="store_true", help="离屏运行一次，仅生成声音文件")
@@ -25,13 +27,14 @@ def main():
     from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication
     from .app import Console
-    from .plans import DEFAULT_PLAN, read_plan, select_algorithm
+    from .plans import DEFAULT_PLAN, SIMULATED_PLAN, read_plan, select_algorithm
 
-    plan = read_plan(args.plan or DEFAULT_PLAN)
+    path = SIMULATED_PLAN if args.simulate else args.plan or DEFAULT_PLAN
+    plan = read_plan(path)
     if (args.file or args.trial) and "trials" in plan:
         parser.error("多试次方案请在方案编辑器设置样本和试次")
     if args.file:
-        plan["source"]["file"] = str(args.file.resolve())
+        plan["source"] = dict(file=str(args.file.resolve()), trial=plan["source"]["trial"])
     if args.trial:
         plan["source"]["trial"] = args.trial
     if args.algorithm:
@@ -45,7 +48,7 @@ def main():
         fonts = Path(os.environ["WINDIR"]) / "Fonts"
         for file in ("msyh.ttc", "msyhbd.ttc", "segoeui.ttf", "seguisb.ttf"):
             QFontDatabase.addApplicationFont(str(fonts / file))
-    path = None if args.file or args.trial or args.algorithm else (args.plan or DEFAULT_PLAN).resolve()
+    path = None if args.file or args.trial or args.algorithm else path.resolve()
     window = Console(plan, args.output.resolve(), args.headless, args.fast, path)
     # Release both independent windows while Qt still owns its screen and fonts.
     app.aboutToQuit.connect(window.participant.deleteLater)

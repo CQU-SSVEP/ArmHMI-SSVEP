@@ -8,7 +8,7 @@
 | 试次准备、提示、确认后的行为 | `paradigms/<id>/` | 有 `after_decision(decision)` 的对象 | [整段取窗](templates/paradigms.py) |
 | 收到一次新决策后如何反馈 | `feedback/<id>/` | 可调用对象 `preview(decision, directory)` | [生成确认音](templates/feedback.py) |
 
-一份方案可选一个范式、一个算法、多个反馈。多模型融合在单个算法模块内部完成。当前界面按 SSVEP 频率解释结果，支持文件回放和本地反馈预览。新增刺激类型、任意分支流程、向量可视化或硬件输出需要讨论底座接口。
+一份方案可选一个范式、一个算法、多个反馈。多模型融合在单个算法模块内部完成。操作台支持频率、类别、标量和向量。新增被试刺激类型、任意分支流程或硬件输出需要讨论底座接口。
 
 ## 从零跑通一个算法
 
@@ -53,11 +53,22 @@ Set-Location .\SSVEP-Experiment\_internal\ssvep_project
 - `example.json` 保存最小回放方案。参数写在相应模块的 `config` 内。内置样本使用 `@samples/`，外部信号文件相对于方案目录解析。私有模型路径由模块解释，建议相对于 `Path(__file__).parent` 解析，说明权重放置方式。
 - `test_replay.py` 和 `README.md` 应随实现一起改。写清输入、依赖、参数默认值、预期判定和复现命令。不要把模板断言当成新算法的验收标准。
 
+## 数据源与回放
+
+[SignalSource](modules.py) 表示一段长度已知的离线信号。[文件](devices/replay.py)和[模拟器](devices/simulated.py)共用同一会话、时钟、窗口与记录逻辑。入口见 [open_source](devices/sources.py)。当前不提供硬件驱动。
+
+- 旧方案 `{"file":"@samples/target_03_13.25Hz.mat","trial":1}` 仍然有效，省略 `kind` 等同于 `"file"`。HDF5 文件的试次号对应执行号。
+- [模拟方案](algorithms/channel_rms/example.json)使用 `{"kind":"simulated","channels":4,"rate":256,"duration_s":6,"seed":42,"trial":1}`。采样率以 Hz 为单位。模拟器按种子、试次和绝对采样下标生成波形。切换来源时替换整个 `source`，不要混用文件和模拟字段。
+- 适配器提供 `info`、`sample_count`、`dtype`、`onset` 和仅供记录及呈现使用的 `annotations`。`read(start, stop)` 返回源内左闭右开区间，形状为 `(stop - start, 通道数)`。会话只请求本次新到达的样本，从已记录的数据中取完整窗口。每次恢复或重做都重新计算窗口边界。
+- 用 `python -m bci --simulate --headless --fast` 验证内置多通道示例。加上 `--algorithm 模块标识` 即可替换为不依赖候选频率的算法。训练、采集设备和外设不参与这条路径。
+
 ## Python 接口与职责
 
-`config` 是该模块参数的副本。每次创建时只传配置和只读的 `SignalInfo`，包含采样率 `rate`（Hz）、按列排列的 `channels`、单位 `unit` 和候选频率 `frequencies`。算法另收到方案的 `window_s`。不要从样本文件名、真实标签或后续数据推断答案。
+`config` 是该模块参数的副本。每次创建时只传配置和只读的 `SignalInfo`，包含采样率 `rate`（Hz）、按列排列的 `channels`、单位 `unit`、模态 `modality` 和可为空的候选频率 `frequencies`。算法另收到方案的 `window_s`。不要从样本文件名、真实标签或后续数据推断答案。
 
 ### 算法
+
+在 `module.json` 中，`"output":"frequency"` 使用 Hz 网格，`"output":"channels"` 按输入通道顺序显示数值列表。省略时按通用类别、标量或向量显示。依赖候选频率的模块声明 `"requires_frequencies":true`。生成的频谱模板带有这两个字段，改做其他算法时同步调整。参见[均方根模块](algorithms/channel_rms/)。
 
 每次试次执行创建新实例，包括重做和恢复。单个工作线程依次调用 `predict`。输入为二维 NumPy 数组，形状是 `(样本数, 通道数)`，相邻窗口可重叠。默认示例为 `(512, 8)`，步长 64 点。返回 [Prediction](modules.py)。
 
@@ -84,6 +95,7 @@ prediction = Prediction(value=13.25, score=0.48, decision=None, details={"streak
 
 | 返回字典 | 效果 |
 |---|---|
+| `{"kind":"text","text":"静息"}` | 操作台显示本次反馈摘要 |
 | `{"kind":"highlight","frequency":13.25}` | 高亮对应的候选频率 |
 | `{"kind":"sound","file":"lab_chime.wav"}` | 由界面处理本次目录里的音频，离屏时只写文件 |
 

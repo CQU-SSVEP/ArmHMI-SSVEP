@@ -9,7 +9,7 @@ import h5py
 
 
 class Record:
-    def __init__(self, root, replay, snapshot):
+    def __init__(self, root, source, snapshot):
         name = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid4().hex[:8]
         self.directory = root / name
         self.directory.mkdir(parents=True)
@@ -17,15 +17,17 @@ class Record:
             self.save("snapshot.json", snapshot)
             self.log = stack.enter_context((self.directory / "events.jsonl").open("x", encoding="utf-8"))
             self.file = stack.enter_context(h5py.File(self.directory / "session.h5", "x"))
-            info = replay.info
+            info = source.info
             self.file.create_group("metadata").attrs.update({
                 "srate": info.rate, "channel_names": ",".join(info.channels),
                 "frequencies": json.dumps(info.frequencies), "unit": info.unit,
-                "stimulus_onset": replay.onset, "status": "running",
+                "modality": info.modality, "stimulus_onset": source.onset, "status": "running",
             })
             cols = len(info.channels)
-            self.raw = self.file.create_dataset("raw_eeg", (0, cols), maxshape=(None, cols),
-                                                dtype=replay.samples.dtype, chunks=True)
+            self.raw = self.file.create_dataset("raw_signal", (0, cols), maxshape=(None, cols),
+                                                dtype=source.dtype, chunks=True)
+            # HDF5 hard link keeps the legacy reader working without a second copy.
+            self.file["raw_eeg"] = self.raw
             self.attempts = self.file.create_dataset("attempts", (0,), maxshape=(None,),
                                                      dtype=h5py.string_dtype("utf-8"))
             self.stack = stack.pop_all()

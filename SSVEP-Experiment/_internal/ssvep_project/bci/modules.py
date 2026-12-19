@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Literal, Protocol
 
+import numpy as np
 from numpy.typing import NDArray
 
 ROOT = Path(__file__).resolve().parent
@@ -18,7 +19,22 @@ class SignalInfo:
     rate: float
     channels: tuple[str, ...]
     unit: str
-    frequencies: tuple[float, ...]
+    frequencies: tuple[float, ...] = ()
+    modality: str = "generic"
+
+
+class SignalSource(Protocol):
+    """One finite offline segment. Only info goes to modules, never the source."""
+
+    info: SignalInfo
+    sample_count: int
+    dtype: np.dtype
+    onset: int
+    annotations: dict
+
+    def read(self, start: int, stop: int) -> NDArray:
+        """Return [start, stop) in source samples, shape (stop-start, channels)."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -68,10 +84,15 @@ class Registry:
                 except (ValueError, OSError) as exc:
                     self.errors.append(f"{path}: {exc}")
 
+    def requires_frequencies(self, kind, key):
+        return self.entries.get((kind, key), {}).get("requires_frequencies", False)
+
     def create(self, kind, selection, info):
         name = selection["id"]
         if (kind, name) not in self.entries:
             raise ValueError(f"未找到模块 {kind}/{name}")
+        if self.requires_frequencies(kind, name) and not info.frequencies:
+            raise ValueError(f"{kind}/{name} 需要候选频率，请检查数据源或换用其他模块")
         try:
             module = import_module(f"bci.{kind}.{name}.module")
             if not callable(getattr(module, "create", None)):

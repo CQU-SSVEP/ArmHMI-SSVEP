@@ -1,4 +1,4 @@
-"""A small SSVEP plan editor. The dialog edits a copy until Apply is clicked."""
+"""Offline plan editor. The dialog edits a copy until Apply is clicked."""
 from copy import deepcopy
 from pathlib import Path
 
@@ -12,7 +12,8 @@ from PySide6.QtWidgets import (
 
 from .components import NAMES, validate_presentation
 from .modules import Registry
-from .plans import SAMPLES, set_sources, sources, uses_confirmation, validate
+from .devices.sources import source_kind
+from .plans import SAMPLES, SIMULATED_PLAN, read_plan, set_sources, sources, uses_confirmation, validate
 from .style import GREEN, INK, MUTED, button, divider, label
 
 
@@ -23,6 +24,32 @@ def decimal(low, high, value, step=.1):
     field.setSingleStep(step)
     field.setValue(value)
     return field
+
+
+def source_name(item):
+    if source_kind(item) == "simulated":
+        return f"模拟 · {item['channels']} 通道 · {item['duration_s']:g} s"
+    return Path(item["file"]).name
+
+
+class SimulationEditor(QDialog):
+    def __init__(self, item, parent):
+        super().__init__(parent)
+        self.setWindowTitle("模拟信号")
+        form = QFormLayout(self)
+        form.setSpacing(14)
+        self.fields = {}
+        for key, name, low, high in (("channels", "通道数", 1, 128), ("rate", "采样率 / Hz", 32, 10000),
+                                     ("seed", "随机种子", 0, 2**31 - 1)):
+            field = QSpinBox()
+            field.setRange(low, high)
+            field.setValue(item[key])
+            form.addRow(name, field)
+            self.fields[key] = field
+        self.fields["duration_s"] = decimal(.001, 3600, item["duration_s"], .5)
+        form.addRow("时长 / s", self.fields["duration_s"])
+        form.addRow(label("相同参数和试次编号可复现相同波形。", 13, MUTED))
+        form.addRow(button("取消", self.reject), button("应用到所选试次", self.accept, True))
 
 
 class ComponentEditor(QDialog):
@@ -181,9 +208,9 @@ class PlanEditor(QDialog):
         tools.addWidget(button("移除", self.remove))
         left.addLayout(tools)
         left.addWidget(divider())
-        left.addWidget(label("回放样本", 14, INK, True))
+        left.addWidget(label("数据源", 14, INK, True))
         self.file = QComboBox()
-        self.file.setMinimumWidth(195)
+        self.file.setMinimumWidth(155)
         self.file.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         for path in sorted(SAMPLES.glob("target_*.mat")):
             self.add_path(path)
@@ -196,6 +223,8 @@ class PlanEditor(QDialog):
         source.addWidget(self.source_index)
         left.addLayout(source)
         add = QHBoxLayout()
+        self.simulate_button = button("模拟信号…", self.simulate)
+        add.addWidget(self.simulate_button)
         add.addStretch()
         add.addWidget(button("替换所选", self.replace))
         add.addWidget(button("添加试次", self.append, symbol="plus"))
@@ -262,6 +291,12 @@ class PlanEditor(QDialog):
             self.config = self.configs.get(key, {})
             self.cue.setValue(self.config.get("cue_s", 0))
             self.rest.setValue(self.config.get("rest_s", 0))
+        algorithm = (self.plan["algorithm"] or {}).get("id")
+        needs_grid = (self.registry.requires_frequencies("algorithms", algorithm) or
+                      self.registry.requires_frequencies("paradigms", key))
+        self.simulate_button.setEnabled(not needs_grid)
+        hint = "模拟信号不含候选频率，可直接在主界面选择模拟方案。"
+        self.simulate_button.setToolTip(hint if needs_grid else "配置模拟信号")
         self.components.setEnabled(bool(self.mode.currentData()))
         self.cue.setEnabled(bool(self.mode.currentData()))
         self.rest.setEnabled(bool(self.mode.currentData()))
@@ -280,6 +315,23 @@ class PlanEditor(QDialog):
             self.file.setItemData(self.file.count()-1, str(path), Qt.ItemDataRole.ToolTipRole)
         self.file.setCurrentIndex(self.file.findData(str(path)))
 
+    def simulate(self):
+        item = self.source() if self.file.currentIndex() >= 0 else {}
+        if source_kind(item) != "simulated":
+            item = read_plan(SIMULATED_PLAN)["source"]
+        editor = SimulationEditor(item, self)
+        if editor.exec():
+            values = {key: field.value() for key, field in editor.fields.items()}
+            simulated = dict(kind="simulated", trial=self.source_index.value(), **values)
+            row = self.listing.currentRow()
+            if row < 0:
+                self.items.append(simulated)
+                row = len(self.items) - 1
+            else:
+                self.items[row] = simulated
+            self.refresh(row)
+        editor.deleteLater()
+
     def browse(self):
         path, _ = QFileDialog.getOpenFileName(self, "选择回放文件", str(SAMPLES),
                                               "实验数据 (*.mat *.h5 *.hdf5)")
@@ -290,14 +342,21 @@ class PlanEditor(QDialog):
         self.count.setText(f"试次顺序  ·  {len(self.items)} 项")
         self.listing.clear()
         for number, item in enumerate(self.items, 1):
-            self.listing.addItem(f"{number:02d}      {Path(item['file']).name}     ·     试次 {item['trial']}")
-            self.listing.item(number-1).setToolTip(item["file"])
+            self.listing.addItem(f"{number:02d}      {source_name(item)}     ·     试次 {item['trial']}")
+            self.listing.item(number-1).setToolTip(item.get("file") or f"{item['rate']} Hz · 种子 {item['seed']}")
         self.listing.setCurrentRow(min(row, len(self.items)-1))
 
     def select(self, row):
         if row >= 0:
             item = self.items[row]
-            self.add_path(Path(item["file"]))
+            if source_kind(item) == "simulated":
+                index = next((i for i in range(self.file.count()) if self.file.itemData(i) == item), -1)
+                if index < 0:
+                    index = self.file.count()
+                    self.file.addItem(source_name(item), item)
+                self.file.setCurrentIndex(index)
+            else:
+                self.add_path(Path(item["file"]))
             self.source_index.setValue(item["trial"])
 
     def move(self, direction):
@@ -320,7 +379,10 @@ class PlanEditor(QDialog):
             self.refresh(row)
 
     def source(self):
-        return dict(file=self.file.currentData(), trial=self.source_index.value())
+        data = self.file.currentData()
+        if isinstance(data, dict):
+            return dict(data, trial=self.source_index.value())
+        return dict(file=data, trial=self.source_index.value())
 
     def replace(self):
         row = self.listing.currentRow()
@@ -364,11 +426,12 @@ def show_history(session, parent):
     heading.addWidget(label(f"有效 {session.summary['valid_trials']} / {len(session.trials)}"
                             f"   ·   共 {len(session.attempts)} 次执行", 13, MUTED))
     layout.addLayout(heading)
-    columns = ["执行号", "计划试次", "尝试次数", "目标 / Hz", "状态", "判定 / Hz", "原始样本区间"]
+    columns = ["执行号", "计划试次", "尝试次数", "目标 / Hz", "状态", "判定", "原始样本区间"]
     if session.rating_duration:
         columns.append("疲劳评分")
     table = QTableWidget(len(session.attempts), len(columns))
     table.setHorizontalHeaderLabels(columns)
+    table.setColumnHidden(3, not any("target_hz" in row for row in session.attempts))
     table.verticalHeader().hide()
     table.verticalHeader().setDefaultSectionSize(40)
     table.setShowGrid(False)
@@ -382,12 +445,13 @@ def show_history(session, parent):
                  stopped="提前结束", failed="失败")
     for i, item in enumerate(session.attempts):
         state = names[item["status"]] + (" · 无效" if item["invalid"] else "")
-        values = [item["execution"], item["trial"], item["attempt"], item["target_hz"], state,
+        values = [item["execution"], item["trial"], item["attempt"], item.get("target_hz"), state,
                   item["decision"], f"  [{item['start']}, {item['end']})  "]
         if session.rating_duration:
             values.append(item.get("fatigue"))
         for j, value in enumerate(values):
             cell = QTableWidgetItem(str(value) if value is not None else "—")
+            cell.setToolTip(cell.text())
             cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             if j == 4:
                 cell.setForeground(QColor(GREEN if item["valid"] else "#a44b23"))
