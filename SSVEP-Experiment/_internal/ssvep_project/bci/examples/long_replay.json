@@ -1,0 +1,42 @@
+{
+  "name": "离线稳定性检查 · 60 分钟",
+  "source": {
+    "kind": "simulated",
+    "rate": 256,
+    "channels": 8,
+    "duration_s": 3600,
+    "seed": 42,
+    "trial": 1
+  },
+  "paradigm": null,
+  "window_s": 0.5,
+  "step_s": 0.25,
+  "algorithm": {
+    "id": "channel_rms",
+    "config": {}
+  },
+  "feedback": [
+    {
+      "id": "value_summary",
+      "config": {}
+    }
+  ],
+  "markers": {
+    "trial_start": {
+      "code": 1,
+      "label": "执行开始"
+    },
+    "onset": {
+      "code": 2,
+      "label": "取窗起点"
+    },
+    "decision": {
+      "code": 3,
+      "label": "算法确认"
+    },
+    "trial_end": {
+      "code": 4,
+      "label": "执行结束"
+    }
+  }
+}

@@ -71,7 +71,18 @@ def main():
     app.aboutToQuit.connect(window.deleteLater)
     window.show()
     if args.headless:
-        QTimer.singleShot(0, window.toggle)
+        def run():
+            window.toggle()
+            if args.fast:
+                # Offscreen batch runs need only the saved previews. Drive the same
+                # sample clock without repainting the console between every two ticks.
+                from concurrent.futures import wait
+                while window.timer.isActive():
+                    if window.session.pending:
+                        wait([window.session.pending])
+                    window.tick()
+
+        QTimer.singleShot(0, run)
     return app.exec()
 
 

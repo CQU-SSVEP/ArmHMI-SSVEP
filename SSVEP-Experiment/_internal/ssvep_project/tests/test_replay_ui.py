@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QCheckBox, QComboBox, QLineEdit, QScrollArea
 from tests.qt_case import QtCase
 
 from bci.app import Console
+from bci.event_ui import MarkerEditor
 from bci.modules import Registry
 from bci.module_editor import ModuleEditor
 from bci.plans import DEMO_PLAN, SIMULATED_PLAN, read_plan, save_plan
@@ -190,6 +191,77 @@ class ConsoleTest(QtCase):
             ui.button.click()
             self.complete(ui)
             self.assertEqual([e["module"] for e in ui.session.feedback_events], expected)
+
+    def test_marker_editor_monitor_and_manual_action(self):
+        with TemporaryDirectory() as tmp:
+            ui = Console(read_plan(SIMULATED_PLAN), Path(tmp), headless=True, fast=True)
+            self.addCleanup(ui.close)
+            self.assertFalse(ui.monitor_button.isEnabled())
+            editor = PlanEditor(ui.current_plan(), ui)
+
+            def configure(dialog):
+                dialog.rows.item(0, 1).setText("0")
+                dialog.add("note", "42", "人工备注")
+                dialog.apply()
+                return dialog.result()
+
+            with patch.object(MarkerEditor, "exec", configure):
+                editor.marker_button.click()
+            editor.apply()
+            ui.load(editor.plan, dirty=True)
+            path = Path(tmp) / "marked.json"
+            ui.save_to(path)
+            self.assertEqual(read_plan(path)["markers"]["note"], dict(code=42, label="人工备注"))
+            ui.button.click()
+            ui.monitor_button.click()
+            self.assertTrue(ui.monitor.isVisible())
+            ui.marker_menu.actions()[0].trigger()
+            ui.monitor.refresh()
+            self.assertEqual(ui.monitor.events.item(0, 2).text(), "42")
+            self.assertEqual(ui.session.marker_count, 2)
+            self.complete(ui)
+            self.assertFalse(ui.monitor.timer.isActive())
+            self.assertIn("峰值", ui.monitor.metrics[0].text())
+            ui.load(read_plan())
+            self.assertIsNone(ui.monitor)
+            self.assertNotIn("markers", ui.current_plan())
+
+    def test_marker_editor_rejects_duplicates_and_separates_paradigms(self):
+        editor = PlanEditor(read_plan())
+        self.addCleanup(editor.close)
+        form = MarkerEditor({}, editor)
+        form.rows.item(0, 1).setText("10")
+        form.rows.item(1, 1).setText("10")
+        with patch("bci.event_ui.QMessageBox.warning") as warning:
+            form.apply()
+            warning.assert_called_once()
+        self.assertFalse(form.result())
+        form.rows.item(1, 1).setText("")
+        form.apply()
+        editor.marker_tables[editor.active_id] = form.markers
+        editor.mode.setCurrentIndex(editor.mode.count() - 1)
+        editor.apply()
+        self.assertNotIn("markers", editor.plan)
+
+    def test_waveform_and_confirmed_index_survive_dropping_old_rows(self):
+        with TemporaryDirectory() as tmp:
+            plan = read_plan(SIMULATED_PLAN)
+            plan["source"]["duration_s"] = 40
+            ui = Console(plan, Path(tmp), headless=True, fast=True)
+            self.addCleanup(ui.close)
+            ui.button.click()
+            ui.timer.stop()
+            s = ui.session
+            for _ in range(400):
+                if s.done:
+                    break
+                if s.pending:
+                    s.pending.result(timeout=5)
+                ui.tick()
+            self.assertEqual(s.summary["windows"], 159)
+            self.assertIn("159", ui.outcome.text())
+            self.assertEqual(ui.cells[-1][0].text(), "159")
+            self.assertFalse(ui.wave.grab().isNull())
 
     def test_external_trial_number_survives_console_and_editor(self):
         with TemporaryDirectory() as tmp:

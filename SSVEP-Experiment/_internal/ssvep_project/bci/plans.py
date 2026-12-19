@@ -10,6 +10,7 @@ from .components import validate_presentation
 from .devices.sources import source_kind, validate_source
 from .modules import ROOT
 from .parameters import parameters
+from .markers import validate_markers
 
 DEFAULT_PLAN = ROOT / "examples/ssvep/experiment.json"
 DEMO_PLAN = DEFAULT_PLAN.with_name("three_targets.json")
@@ -52,6 +53,7 @@ def validate(plan, registry=None):
         raise ValueError("请输入方案名称")
     if ("trials" in plan) == ("source" in plan):
         raise ValueError("方案应提供试次列表或单个样本")
+    validate_markers(plan.get("markers", {}))
     items = sources(plan)
     if not isinstance(items, list) or not items:
         raise ValueError("请至少添加一个试次")

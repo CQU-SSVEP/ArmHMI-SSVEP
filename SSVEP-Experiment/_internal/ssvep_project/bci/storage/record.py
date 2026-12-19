@@ -23,6 +23,12 @@ class Record:
                 "frequencies": json.dumps(info.frequencies), "unit": info.unit,
                 "modality": info.modality, "stimulus_onset": source.onset, "status": "running",
             })
+            self.file["metadata"].attrs["marker_table"] = json.dumps(snapshot["markers"], ensure_ascii=False)
+            self.markers = self.file.create_dataset("markers", (0,), maxshape=(None,),
+                                                    dtype=h5py.string_dtype("utf-8"))
+            self.sequence = 0
+            self.flush_step = max(1, round(5 * info.rate))
+            self.next_flush = self.flush_step
             cols = len(info.channels)
             self.raw = self.file.create_dataset("raw_signal", (0, cols), maxshape=(None, cols),
                                                 dtype=source.dtype, chunks=True)
@@ -40,12 +46,26 @@ class Record:
     def append(self, samples):
         start = len(self.raw)
         self.raw.resize(start + len(samples), axis=0)
-        self.raw[start:] = samples
+        try:
+            self.raw[start:] = samples
+        except Exception:
+            # A failed write must not leave zero-filled rows looking like acquired signal.
+            self.raw.resize(start, axis=0)
+            raise
+        if len(self.raw) >= self.next_flush:
+            self.file.flush()
+            self.next_flush = len(self.raw) + self.flush_step
 
     def event(self, kind, sample, **data):
-        row = dict(event=kind, sample=sample, elapsed_s=round(perf_counter() - self.started, 6), **data)
-        self.log.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
+        row = dict(seq=self.sequence + 1, event=kind, sample=sample,
+                   elapsed_s=round(perf_counter() - self.started, 6), **data)
+        line = json.dumps(row, ensure_ascii=False, allow_nan=False)
+        if kind == "marker":
+            self.markers.resize(len(self.markers) + 1, axis=0)
+            self.markers[-1] = line
+        self.log.write(line + "\n")
         self.log.flush()
+        self.sequence += 1
         return row
 
     def end_attempt(self, row):
@@ -53,9 +73,14 @@ class Record:
         self.attempts[-1] = json.dumps(row, ensure_ascii=False, allow_nan=False)
         self.file.flush()
 
-    def finish(self, summary):
+    def finish(self, summary, performance):
         with self.stack:
-            self.event("end", summary["samples"], status=summary["status"])
-            self.file["metadata"].attrs["status"] = summary["status"]
             self.file.flush()
-            self.save("summary.json", summary)
+            try:
+                self.save("performance.json", performance)
+                self.save("summary.json", summary)
+                self.event("end", summary["samples"], status=summary["status"], error=summary["error"])
+            except Exception:
+                self.file["metadata"].attrs["status"] = "failed"
+                raise
+            self.file["metadata"].attrs["status"] = summary["status"]

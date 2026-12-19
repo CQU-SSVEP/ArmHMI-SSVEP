@@ -51,6 +51,9 @@ def generate(kind, key, name=None):
     manifest = dict(id=key, name=(name or key).strip() or key, version="0.1.0", parameters=FIELDS[kind])
     if kind == "algorithms":
         manifest.update(output="frequency", requires_frequencies=True)
+    elif kind == "paradigms":
+        manifest["markers"] = {"trial_start": dict(code=1, label="执行开始"),
+                               "trial_end": dict(code=2, label="执行结束")}
     plan = json.loads(DEFAULT_PLAN.read_text(encoding="utf-8"))
     plan["name"] = manifest["name"] + " · 接口试跑"
     plan["source"]["file"] = "@samples/" + Path(plan["source"]["file"]).name

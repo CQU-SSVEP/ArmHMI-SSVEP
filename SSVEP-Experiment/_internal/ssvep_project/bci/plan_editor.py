@@ -12,6 +12,8 @@ from PySide6.QtWidgets import (
 
 from .components import NAMES, validate_presentation
 from .modules import Registry
+from .markers import marker_table
+from .event_ui import MarkerEditor
 from .devices.sources import source_kind
 from .plans import SAMPLES, SIMULATED_PLAN, read_plan, set_sources, sources, uses_confirmation, validate
 from .style import GREEN, INK, MUTED, button, divider, label
@@ -250,6 +252,7 @@ class PlanEditor(QDialog):
         self.configs = {key: deepcopy(config)
                         for (kind, key), config in getattr(parent, "module_edits", {}).items()
                         if kind == "paradigms"}
+        self.marker_tables = {self.active_id: deepcopy(plan["markers"])} if "markers" in plan else {}
         self.mode = QComboBox()
         for (kind, key), spec in self.registry.entries.items():
             if kind == "paradigms":
@@ -275,6 +278,9 @@ class PlanEditor(QDialog):
         self.components = button("组件与刺激…", self.edit_components)
         self.components.setObjectName("panelAction")
         options.addRow(self.components)
+        self.marker_button = button("事件标记…", self.edit_markers)
+        self.marker_button.setObjectName("panelAction")
+        options.addRow(self.marker_button)
         self.mode.currentIndexChanged.connect(self.enable_timing)
         self.enable_timing()
         footer = QHBoxLayout()
@@ -283,6 +289,14 @@ class PlanEditor(QDialog):
         footer.addWidget(button("取消", self.reject))
         footer.addWidget(button("应用方案", self.apply, True))
         main.addLayout(footer)
+
+    def edit_markers(self):
+        key = self.active_id
+        defaults = marker_table(dict(paradigm={"id": key}), self.registry)
+        editor = MarkerEditor(self.marker_tables.get(key, defaults), self)
+        if editor.exec():
+            self.marker_tables[key] = editor.markers
+        editor.deleteLater()
 
     def edit_components(self):
         editor = ComponentEditor(self.config, self)
@@ -406,6 +420,10 @@ class PlanEditor(QDialog):
         set_sources(p, self.items)
         p.update(name=self.name.text().strip(), window_s=self.width.value(), step_s=self.step.value())
         p["paradigm"] = dict(id=self.active_id, config=self.timing()) if self.active_id else None
+        if self.active_id in self.marker_tables:
+            p["markers"] = self.marker_tables[self.active_id]
+        else:
+            p.pop("markers", None)
         if self.confirmation:
             p["algorithm"].setdefault("config", {}).update(
                 threshold=self.threshold.value(), confirmations=self.repeats.value())

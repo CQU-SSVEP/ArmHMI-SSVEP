@@ -110,6 +110,38 @@ prediction = Prediction(value=13.25, score=0.48, decision=None, details={"streak
 
 收到决策后返回 `"feedback"` 会停止本试次的新取窗，保留信号到试次结束。返回 `"running"` 会继续取窗。两种返回值都会分发当前决策。暂停和重做由会话管理。跨试次复用的范式实例不应保存算法命中次数。
 
+### 离线事件与 Marker
+
+范式的 `module.json` 可声明默认 `markers`。方案中的同名字段整体覆盖默认表，`{}` 停用所有编码。每张表独立使用非负整数，同一张表内编码不可重复。未声明表的旧方案照常生成事件日志。
+
+```json
+{
+  "markers": {
+    "onset": {"code": 1, "label": "取窗起点"},
+    "confirmed": {"code": 12, "label": "确认结果"}
+  }
+}
+```
+
+[自动事件](markers.py) 包括执行起止、取窗起点、决策、成功生成的每路反馈和人工控制操作。自定义名称可由界面或范式提交。范式可以实现以下两个方法，`bind_marker` 在会话开始时调用一次，回调仅在主线程的有效执行期间使用。
+
+```python
+def bind_marker(self, mark):
+    self.mark = mark
+
+def after_decision(self, decision):
+    self.mark("confirmed", decision)
+    return "feedback"
+```
+
+值应能序列化为 JSON。未分配编码的自定义事件仍作为 `annotation` 保留。底座不打开串口，不把历史标记当作新指令。采样区间和执行行的 `marker_range` 均左闭右开。回读 HDF5 时，`source_marker` 同时保留原始 `source_execution` 和 `source_sample`。
+
+### 运行性能与长记录
+
+- 查 `performance.json` 的 `clock`，区分 `realtime`、`fast` 和手动推进的 `manual`。`inference` 只测 `predict`，`turnaround` 从提交到接收，`feedback` 从提交到预览生成。无样本时平均值和峰值为空。
+- `dispatch_lag` 表示提交时最新信号位置超出窗口末端的信号时长。原始点数见预测事件 `dispatch_lag_samples`。积压是已有完整输入、仍排在当前窗口之后的窗口数。超步长按实际软件耗时统计，不丢窗，不强行终止线程。
+- 运行中只在 `Session.windows` 和 `feedback_events` 保留最近 128 条。当前执行总窗数用 `window_count`，会话总数看 `summary.json`。需要完整序列时逐行读 `events.jsonl`。
+
 ### 反馈
 
 每个已选反馈在会话内各有一个实例，只收到已确认的决策及本次记录目录 `Path`。当前界面支持以下预览。

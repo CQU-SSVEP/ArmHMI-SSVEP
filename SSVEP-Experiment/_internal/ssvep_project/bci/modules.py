@@ -10,6 +10,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from .parameters import parameters, validate_fields
+from .markers import validate_markers
 
 ROOT = Path(__file__).resolve().parent
 KINDS = ("paradigms", "algorithms", "feedback")
@@ -83,6 +84,8 @@ class Registry:
                                    for k in ("name", "version"))):
                         raise ValueError("模块标识、名称、版本或入口无效")
                     validate_fields(spec.get("parameters", {}))
+                    if kind == "paradigms":
+                        validate_markers(spec.get("markers", {}))
                     self.entries[key] = spec
                 except (ValueError, OSError) as exc:
                     self.errors.append(f"{path}: {exc}")
