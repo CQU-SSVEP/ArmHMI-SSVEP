@@ -139,6 +139,58 @@ class ConsoleTest(QtCase):
             snapshot = json.loads((ui.session.directory / "snapshot.json").read_text(encoding="utf8"))
             self.assertEqual(snapshot["parameters"], checked["parameters"])
 
+    def test_window_edit_preserves_inactive_drafts_within_the_same_plan(self):
+        with TemporaryDirectory() as tmp:
+            ui = Console(read_plan(), Path(tmp), headless=True, fast=True)
+            self.addCleanup(ui.close)
+
+            def change(editor):
+                editor.findChild(QLineEdit, "confirmations").setText("5")
+                editor.findChild(QLineEdit, "tone_hz").setText("880")
+                editor.apply()
+                return editor.result()
+
+            def resize_window(editor):
+                editor.width.setValue(1.25)
+                editor.apply()
+                return editor.result()
+
+            with patch.object(ModuleEditor, "exec", change):
+                ui.parameters_button.click()
+            ui.algorithms.setCurrentIndex(ui.algorithms.findData("scca"))
+            audio = next(c for c in ui.checks if c.property("module") == "audio_cue")
+            audio.setChecked(False)
+            with patch.object(PlanEditor, "exec", resize_window):
+                ui.edit_button.click()
+            self.assertEqual(ui.current_plan()["algorithm"]["config"], {})
+            ui.algorithms.setCurrentIndex(ui.algorithms.findData("fbscca"))
+            audio.setChecked(True)
+            updated = ui.current_plan()
+            self.assertEqual(updated["window_s"], 1.25)
+            self.assertEqual(updated["algorithm"]["config"]["confirmations"], 5)
+            self.assertEqual(updated["feedback"][-1]["config"]["tone_hz"], 880)
+            ui.load(read_plan())
+            self.assertEqual(ui.current_plan(), read_plan())
+
+    def test_feedback_order_matches_saved_plan_and_preflight(self):
+        with TemporaryDirectory() as tmp:
+            plan = read_plan()
+            plan["feedback"].reverse()
+            ui = Console(plan, Path(tmp), headless=True, fast=True)
+            self.addCleanup(ui.close)
+            path = Path(tmp) / "ordered.json"
+            ui.save_to(path)
+            self.assertEqual(read_plan(path), plan)
+            with patch("bci.app.show_check") as show:
+                ui.check_button.click()
+            report = show.call_args.args[0]
+            expected = [entry["id"] for entry in plan["feedback"]]
+            self.assertEqual([k for k in report["modules"] if k.startswith("feedback/")],
+                             ["feedback/" + k for k in expected])
+            ui.button.click()
+            self.complete(ui)
+            self.assertEqual([e["module"] for e in ui.session.feedback_events], expected)
+
     def test_external_trial_number_survives_console_and_editor(self):
         with TemporaryDirectory() as tmp:
             source = Path(tmp) / "external.mat"

@@ -247,7 +247,9 @@ class PlanEditor(QDialog):
         self.confirmation = uses_confirmation(plan["algorithm"]) and not declared
         alg = plan["algorithm"].get("config", {}) if self.confirmation else {}
         self.active_id = (plan["paradigm"] or {}).get("id")
-        self.configs = {}
+        self.configs = {key: deepcopy(config)
+                        for (kind, key), config in getattr(parent, "module_edits", {}).items()
+                        if kind == "paradigms"}
         self.mode = QComboBox()
         for (kind, key), spec in self.registry.entries.items():
             if kind == "paradigms":

@@ -517,22 +517,34 @@ class Console(QMainWindow):
                 item["file"] = selected
             item["trial"] = self.trial.value()
         p["algorithm"] = select_algorithm(p, self.algorithms.currentData())
-        configs = {entry["id"]: entry for entry in p["feedback"]}
         enabled = [c.property("module") for c in self.checks if c.isChecked() and not c.isHidden()]
-        p["feedback"] = [configs.get(k, {"id": k, "config": {}}) for k in enabled]
+        # Sidebar order is only for display. Append new selections after the plan's outputs.
+        configured = {entry["id"] for entry in p["feedback"]}
+        p["feedback"] = [entry for entry in p["feedback"] if entry["id"] in enabled]
+        p["feedback"].extend({"id": k, "config": {}} for k in enabled if k not in configured)
         for kind, _, spec, entry in groups(p, self.registry):
             key = kind, spec["id"]
             if key in self.module_edits:
                 entry["config"] = deepcopy(self.module_edits[key])
         return p
 
-    def load(self, plan, path=None, dirty=False):
+    def remember_parameters(self, plan):
+        for kind, _, spec, entry in groups(plan, self.registry):
+            key = kind, spec["id"]
+            if "config" in entry:
+                self.module_edits[key] = entry["config"]
+            else:
+                self.module_edits.pop(key, None)
+
+    def load(self, plan, path=None, dirty=False, *, keep_drafts=False):
         validate(plan, self.registry)
         files = sources(plan)
         first = files[0]
         self.loading = True
         self.plan = deepcopy(plan)
-        self.module_edits = {}
+        if not keep_drafts:
+            self.module_edits = {}
+        self.remember_parameters(self.plan)
         self.files.clear()
         maximum = max(9999, first["trial"])
         if source_kind(first) == "simulated":
@@ -614,7 +626,7 @@ class Console(QMainWindow):
             plan["name"] = "新建实验方案"
         dialog = PlanEditor(plan, self)
         if dialog.exec() and (not new or self.discard_ok()):
-            self.load(dialog.plan, dirty=True)
+            self.load(dialog.plan, dirty=True, keep_drafts=not new)
         dialog.deleteLater()
 
     def edit_parameters(self):
@@ -622,8 +634,7 @@ class Console(QMainWindow):
         dialog = ModuleEditor(plan, self.registry, self)
         if dialog.exec() and dialog.plan != plan:
             # Keep the source selector and the drafts of other modules intact.
-            for kind, _, spec, entry in groups(dialog.plan, self.registry):
-                self.module_edits[kind, spec["id"]] = entry.get("config", {})
+            self.remember_parameters(dialog.plan)
             self.changed()
         dialog.deleteLater()
 
