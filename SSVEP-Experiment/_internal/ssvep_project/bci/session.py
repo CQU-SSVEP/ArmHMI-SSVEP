@@ -11,11 +11,15 @@ import numpy as np
 from . import __version__
 from .devices.sources import open_source, source_kind
 from .modules import Prediction, Registry
+from .parameters import parameters
 from .plans import DEFAULT_PLAN, read_plan, sources, validate
 from .storage.record import Record
 
 
-def infer(algorithm, window):
+def infer(algorithm, window, reset=False):
+    if reset:
+        # Same serial worker: a detached prediction must finish before resetting its state.
+        algorithm.reset_trial()
     t = perf_counter()
     result = algorithm.predict(window)
     if not isinstance(result, Prediction):
@@ -23,15 +27,20 @@ def infer(algorithm, window):
     return result, round(1000 * (perf_counter() - t), 3)
 
 
-class Session:
-    """Trial, attempt and source trial numbers are one-based. Sample ranges are [start, end)."""
+class RunSetup:
+    """Prepare exactly the selected sources and modules before opening a recording."""
 
-    def __init__(self, plan, output, registry=None, subject=""):
+    def __init__(self, plan, registry, resources):
         self.registry = registry or Registry()
         self.plan = deepcopy(plan)
         validate(self.plan, self.registry)
         self.sources = sources(self.plan)
-        self.trials = [open_source(item) for item in self.sources]
+        self.trials = []
+        for number, item in enumerate(self.sources, 1):
+            try:
+                self.trials.append(open_source(item))
+            except (ValueError, OSError) as exc:
+                raise ValueError(f"第 {number} 项：{exc}") from exc
         self.info = info = self.trials[0].info
         self.rate = info.rate
         self.width = round(plan["window_s"] * self.rate)
@@ -46,6 +55,53 @@ class Session:
             if plan["algorithm"] and source.onset + self.width > source.sample_count:
                 raise ValueError(f"第 {number} 项不足一个完整窗口")
 
+        # Match the console when an algorithm override hides frequency-only feedback.
+        algorithm = (self.plan["algorithm"] or {}).get("id")
+        output = self.registry.entries.get(("algorithms", algorithm), {}).get("output")
+        simulated = any(source_kind(item) == "simulated" for item in self.sources)
+        self.plan["feedback"] = [entry for entry in self.plan["feedback"]
+                                 if self.registry.feedback_enabled(entry["id"], output, simulated)]
+        self.versions = {}
+        self.parameters = {}
+        self.paradigm = self._build("paradigms", self.plan["paradigm"], resources)
+        self.algorithm_resources = resources.enter_context(ExitStack())
+        self.algorithm = self._new_algorithm()
+        self.reuse = callable(getattr(self.algorithm, "reset_trial", None))
+        self.outputs = [(entry["id"], self._build("feedback", entry, resources))
+                        for entry in self.plan["feedback"]]
+
+    def _build(self, kind, entry, resources):
+        if not entry:
+            return None
+        module = self.registry.create(kind, entry, self.info)
+        if hasattr(module, "close"):
+            resources.callback(module.close)
+        spec = self.registry.entries[kind, entry["id"]]
+        key = f"{kind}/{entry['id']}"
+        self.versions[key] = spec["version"]
+        self.parameters[key] = parameters(spec, entry.get("config", {}))
+        return module
+
+    def _new_algorithm(self):
+        spec = self.plan["algorithm"]
+        if spec:
+            spec = dict(spec, config={**spec.get("config", {}), "window_s": self.plan["window_s"]})
+        return self._build("algorithms", spec, self.algorithm_resources)
+
+
+def preflight(plan, registry=None):
+    """Check initialization only. Always release modules, including on partial failure."""
+    with ExitStack() as resources:
+        setup = RunSetup(plan, registry, resources)
+        return dict(trials=len(setup.trials), rate=setup.rate, channels=len(setup.info.channels),
+                    width=setup.width, step=setup.step, modules=setup.versions, parameters=setup.parameters,
+                    reuse_algorithm=setup.reuse, mode="offline", external_output=False)
+
+
+class Session(RunSetup):
+    """Trial, attempt and source trial numbers are one-based. Sample ranges are [start, end)."""
+
+    def __init__(self, plan, output, registry=None, subject=""):
         self.summary = None
         self.attempts = []
         self.retired = []
@@ -53,13 +109,9 @@ class Session:
         self.pending = None
         self.index = 0
         self.attempt = 0
-        self.versions = {}
         with ExitStack() as stack:
-            # Register all modules below the worker, including algorithms built
-            # on retries. An in-flight predict must finish before close().
-            self.module_resources = stack.enter_context(ExitStack())
-            self.paradigm = self._build("paradigms", self.plan["paradigm"])
-            self.outputs = [(entry["id"], self._build("feedback", entry)) for entry in self.plan["feedback"]]
+            super().__init__(plan, registry, stack)
+            self.retired_resources = stack.enter_context(ExitStack())
             self.cue = round(getattr(self.paradigm, "cue_s", 0) * self.rate)
             self.before = getattr(self.paradigm, "before", ())
             self.prompt_start = self.before[-1].end if self.before else 0
@@ -68,7 +120,8 @@ class Session:
             self.rest = round(getattr(self.paradigm, "rest_s", 0) * self.rate)
             self._begin()
             self.worker = stack.enter_context(ThreadPoolExecutor(max_workers=1)) if self.algorithm else None
-            snapshot = dict(plan=self.plan, subject=subject, modules=self.versions, signal=asdict(info),
+            snapshot = dict(plan=self.plan, subject=subject, modules=self.versions, signal=asdict(self.info),
+                            parameters=self.parameters, reuse_algorithm=self.reuse,
                             onset=self.onset, width=self.width, step=self.step,
                             source_kinds=[source_kind(item) for item in self.sources],
                             version=__version__, mode="offline", external_output=False)
@@ -76,16 +129,6 @@ class Session:
             self.directory = self.record.directory
             self.resources = stack.pop_all()
         self._announce()
-
-    def _build(self, kind, entry):
-        if not entry:
-            return None
-        module = self.registry.create(kind, entry, self.info)
-        if hasattr(module, "close"):
-            self.module_resources.callback(module.close)
-        key = (kind, entry["id"])
-        self.versions["/".join(key)] = self.registry.entries[key]["version"]
-        return module
 
     @property
     def done(self):
@@ -121,11 +164,10 @@ class Session:
         self.execution = len(self.attempts) + 1
         self.offset = self.attempts[-1]["end"] if self.attempts else 0
         self.identity = dict(trial=self.index+1, attempt=self.attempt, execution=self.execution)
-        # A new instance cannot inherit a streak from an interrupted or completed trial.
-        spec = self.plan["algorithm"]
-        if spec:
-            spec = dict(spec, config={**spec.get("config", {}), "window_s": self.plan["window_s"]})
-        self.algorithm = self._build("algorithms", spec)
+        self.reset_pending = self.reuse and self.execution > 1
+        if self.execution > 1 and not self.reuse and self.algorithm is not None:
+            self.algorithm_resources.close()
+            self.algorithm = self._new_algorithm()
 
     def _announce(self):
         self._event("trial_start", phase=self.phase, **self.source.annotations,
@@ -153,6 +195,9 @@ class Session:
         if self.pending is not None:
             if not self.pending.cancel():
                 self.retired.append((self.pending, self.identity, self.next_end))
+                if not self.reuse and not self.pending.done():
+                    # Detach only the in-flight instance. Idle retries can close immediately.
+                    self.retired_resources.callback(self.algorithm_resources.pop_all().close)
             self.pending = None
 
     def _collect_late(self):
@@ -169,6 +214,8 @@ class Session:
             self.record.event("late_prediction", len(self.record.raw), **identity,
                               start=end-self.width, end=end, **data)
         self.retired = still_running
+        if not still_running:
+            self.retired_resources.close()
 
     def _end_attempt(self, status):
         self._retire()
@@ -303,7 +350,8 @@ class Session:
         """Clock in samples since the current attempt began, including cue and rest."""
         if self.done or self.paused:
             return []
-        self._collect_late()
+        if self.retired:
+            self._collect_late()
         self.clock = max(self.clock, position)
         self._advance_intro()
         if self.clock < self.cue:
@@ -322,7 +370,8 @@ class Session:
                 # Read only released samples. HDF5 slicing gives the worker an independent array.
                 end = self.offset + self.next_end
                 window = self.record.raw[end-self.width:end]
-                self.pending = self.worker.submit(infer, self.algorithm, window)
+                self.pending = self.worker.submit(infer, self.algorithm, window, self.reset_pending)
+                self.reset_pending = False
             elif self.position == self.total:
                 self._after_signal()
         return events

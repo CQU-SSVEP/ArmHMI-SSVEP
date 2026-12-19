@@ -53,6 +53,25 @@ Set-Location .\SSVEP-Experiment\_internal\ssvep_project
 - `example.json` 保存最小回放方案。参数写在相应模块的 `config` 内。内置样本使用 `@samples/`，外部信号文件相对于方案目录解析。私有模型路径由模块解释，建议相对于 `Path(__file__).parent` 解析，说明权重放置方式。
 - `test_replay.py` 和 `README.md` 应随实现一起改。写清输入、依赖、参数默认值、预期判定和复现命令。不要把模板断言当成新算法的验收标准。
 
+## 声明可配置参数
+
+在 `module.json` 增加可选的 `parameters`。范式、算法和反馈使用相同格式。重启后选中模块，在“模块参数”里即可修改。下面展示带权重的算法可用的字段，按需取用。
+
+```json
+{
+  "parameters": {
+    "device": {"type": "choice", "label": "推理设备", "choices": ["auto", "cpu", "cuda"], "default": "auto"},
+    "weights": {"type": "file", "label": "模型文件", "default": "models/model.pt"},
+    "gain": {"type": "float", "label": "增益", "default": 1.0, "min": 0}
+  }
+}
+```
+
+- 每项需要 `type` 和 `default`，可提供 `label`。另支持 `int`、`bool`、`str`。数值可设包含边界的 `min`、`max`。`choice` 使用字符串列表。`window_s` 由底座提供。
+- 方案的 `config` 覆盖默认值，未声明的私有字段仍会原样传递。文件相对模块目录解析，初始化前检查存在并把绝对路径传给 `create`，不会改写原方案。模型权重和个人路径留在本机。
+- 在 `create(config, info)` 中检查模型输入、通道顺序、依赖和设备可用性，失败时抛出含修复建议的异常。设备选项由算法解释，建议自动模式在 CUDA 不可用时回退 CPU。底座不导入深度学习框架。
+- 运行 `python -B -m bci --check --plan bci/algorithms/lab_spectrum/example.json`。预检与实际启动共用数据源和模块初始化，预检完成即释放，不创建记录、不调用 `predict` 或反馈。单独预检和正式启动是两次独立加载。
+
 ## 数据源与回放
 
 [SignalSource](modules.py) 表示一段长度已知的离线信号。[文件](devices/replay.py)和[模拟器](devices/simulated.py)共用同一会话、时钟、窗口与记录逻辑。入口见 [open_source](devices/sources.py)。当前不提供硬件驱动。
@@ -70,7 +89,9 @@ Set-Location .\SSVEP-Experiment\_internal\ssvep_project
 
 在 `module.json` 中，`"output":"frequency"` 使用 Hz 网格，`"output":"channels"` 按输入通道顺序显示数值列表。省略时按通用类别、标量或向量显示。依赖候选频率的模块声明 `"requires_frequencies":true`。生成的频谱模板带有这两个字段，改做其他算法时同步调整。参见[均方根模块](algorithms/channel_rms/)。
 
-每次试次执行创建新实例，包括重做和恢复。单个工作线程依次调用 `predict`。输入为二维 NumPy 数组，形状是 `(样本数, 通道数)`，相邻窗口可重叠。默认示例为 `(512, 8)`，步长 64 点。返回 [Prediction](modules.py)。
+默认每次执行创建新实例，包括重做和恢复。要复用模型，给算法实例实现无参 `reset_trial()`，参考 [CCA](algorithms/cca.py)。在 `create` 中加载一次模型并准备好初始状态。从第二次执行起，在首个预测前重置缓存、累计值和确认状态，保留模型权重。没有预测的执行不调用重置。暂停期间仍在计算的窗口归原执行，重置与预测在同一个工作线程串行运行。
+
+单个工作线程依次调用 `predict`。输入为二维 NumPy 数组，形状是 `(样本数, 通道数)`，相邻窗口可重叠。默认示例为 `(512, 8)`，步长 64 点。返回 [Prediction](modules.py)。
 
 ```python
 from bci.modules import Prediction
@@ -81,7 +102,7 @@ prediction = Prediction(value=13.25, score=0.48, decision=None, details={"streak
 
 - `value` 表示本窗预测，`score` 可省略。仅在需要触发反馈时给出 `decision`。数值 0 是有效决策，`None` 表示不触发。连续模式下重复返回决策会重复反馈。
 - `details` 存放诊断信息，可选的 `scores` 顺序与候选频率一致。返回值须能写入 JSON，数组用 `.tolist()`，标量用 `.item()`，避免 NaN 和无穷值。
-- 同时提供 `threshold` 和 `confirmations` 可使用控制台的连续确认控件。阈值范围为 0～1，确认窗数为正整数。判定逻辑仍由算法实现，其他参数放入样例配置。
+- 需要连续确认时可参考 FBSCCA 的 `threshold` 和 `confirmations` 声明。阈值范围为 0～1，确认窗数为正整数。判定逻辑由算法实现。
 
 ### 范式
 
@@ -99,7 +120,7 @@ prediction = Prediction(value=13.25, score=0.48, decision=None, details={"streak
 | `{"kind":"highlight","frequency":13.25}` | 高亮对应的候选频率 |
 | `{"kind":"sound","file":"lab_chime.wav"}` | 由界面处理本次目录里的音频，离屏时只写文件 |
 
-使用独立文件名，避免多路输出相互覆盖。工厂、范式和反馈都在主线程运行，避免阻塞或直接操纵 Qt、串口、网络与播放器。模块可实现无参 `close()`，会话结束时底座等待在途推理后统一释放。可选依赖在选用模块时加载。离屏运行仍会执行所选模块的 Python 代码。
+使用独立文件名，避免多路输出相互覆盖。工厂、范式和反馈都在主线程运行，避免阻塞或直接操纵 Qt、串口、网络与播放器。模块可实现无参 `close()`。复用实例在会话结束后释放，逐次新建的算法在换次时释放，底座始终等该实例的推理结束再关闭。可选依赖在选用模块时加载。离屏运行仍会执行所选模块的 Python 代码。
 
 ## 让 AI Agent 接手
 

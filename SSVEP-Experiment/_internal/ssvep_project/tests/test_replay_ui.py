@@ -11,12 +11,13 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QScrollArea
+from PySide6.QtWidgets import QCheckBox, QComboBox, QLineEdit, QScrollArea
 
 from tests.qt_case import QtCase
 
 from bci.app import Console
 from bci.modules import Registry
+from bci.module_editor import ModuleEditor
 from bci.plans import DEMO_PLAN, SIMULATED_PLAN, read_plan, save_plan
 from bci.plan_editor import PlanEditor, SimulationEditor
 
@@ -53,6 +54,142 @@ class ConsoleTest(QtCase):
                     attempt = json.loads(run.stdout)["attempts"][0]
                     self.assertEqual(attempt["target_hz"], 9.75)
                     self.assertEqual(attempt["source_trial"], expected)
+
+    def test_cli_check_does_not_open_a_session(self):
+        with TemporaryDirectory() as tmp:
+            command = [sys.executable, "-B", "-m", "bci", "--check", "--simulate", "--output", tmp]
+            checked = subprocess.run(command, capture_output=True, timeout=20)
+            self.assertEqual(checked.returncode, 0, checked.stderr)
+            report = json.loads(checked.stdout)
+            self.assertFalse(report["external_output"])
+            self.assertEqual((report["channels"], report["width"], report["step"]), (4, 128, 64))
+            failed = subprocess.run(command + ["--algorithm", "fbscca"], capture_output=True, timeout=20)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn(b"fbscca", failed.stderr)
+            self.assertFalse(list(Path(tmp).iterdir()))
+
+    def test_custom_fields_for_three_roles_and_invalid_input(self):
+        registry = Registry()
+        plan = read_plan()
+        plan["paradigm"]["config"]["before"] = [{"kind": "fixation", "seconds": 1}]
+        registry.entries["paradigms", "ssvep_selection"]["parameters"] = {
+            "caption": dict(type="str", default=""),
+            "mode": dict(type="choice", default="A", choices=["A", "B"]),
+            "model": dict(type="file", default=""),
+        }
+        form = ModuleEditor(plan, registry)
+        self.addCleanup(form.close)
+        form.findChild(QLineEdit, "caption").setText("test")
+        form.findChild(QComboBox, "mode").setCurrentIndex(1)
+        form.findChild(QLineEdit, "model").setText("model.bin")
+        threshold = form.findChild(QLineEdit, "threshold")
+        threshold.setText("nan")
+        with patch("bci.module_editor.QMessageBox.warning") as warn:
+            form.apply()
+            warn.assert_called_once()
+        self.assertFalse(form.result())
+        threshold.setText("0.65")
+        form.findChild(QLineEdit, "tone_hz").setText("880")
+        form.apply()
+        self.assertTrue(form.result())
+        self.assertEqual(form.plan["paradigm"]["config"],
+                         dict(plan["paradigm"]["config"], mode="B", caption="test", model="model.bin"))
+        self.assertEqual(form.plan["algorithm"]["config"]["threshold"], .65)
+        self.assertEqual(form.plan["feedback"][1]["config"]["tone_hz"], 880)
+        self.assertEqual(plan, dict(read_plan(), paradigm=plan["paradigm"]))
+        self.assertNotIn("mode", plan["paradigm"]["config"])
+
+    def test_parameters_survive_switches_and_check_uses_unsaved_values(self):
+        with TemporaryDirectory() as tmp:
+            ui = Console(read_plan(SIMULATED_PLAN), Path(tmp), headless=True, fast=True)
+            self.addCleanup(ui.close)
+            with patch.object(ModuleEditor, "exec", return_value=0):
+                ui.parameters_button.click()
+            self.assertFalse(ui.dirty)
+
+            def change(editor):
+                editor.findChild(QCheckBox, "remove_mean").setChecked(True)
+                editor.findChild(QLineEdit, "precision").setText("2")
+                editor.apply()
+                return editor.result()
+
+            with patch.object(ModuleEditor, "exec", change):
+                ui.parameters_button.click()
+            self.assertTrue(ui.dirty)
+            saved = ui.current_plan()
+            self.assertTrue(saved["algorithm"]["config"]["remove_mean"])
+            self.assertEqual(saved["feedback"][0]["config"]["precision"], 2)
+            ui.files.setCurrentIndex(1)
+            ui.algorithms.setCurrentIndex(ui.algorithms.findData("fbscca"))
+            ui.files.setCurrentIndex(0)
+            self.assertEqual(ui.current_plan(), saved)
+            with patch("bci.app.show_check") as show:
+                ui.check_button.click()
+                checked = show.call_args.args[0]
+            self.assertTrue(checked["parameters"]["algorithms/channel_rms"]["remove_mean"])
+            self.assertFalse(list(Path(tmp).iterdir()))
+            self.assertIsNone(ui.session)
+            path = Path(tmp) / "updated.json"
+            ui.save_to(path)
+            self.assertEqual(read_plan(path), saved)
+            ui.button.click()
+            self.assertFalse(ui.parameters_button.isEnabled())
+            self.assertFalse(ui.check_button.isEnabled())
+            self.complete(ui)
+            snapshot = json.loads((ui.session.directory / "snapshot.json").read_text(encoding="utf8"))
+            self.assertEqual(snapshot["parameters"], checked["parameters"])
+
+    def test_window_edit_preserves_inactive_drafts_within_the_same_plan(self):
+        with TemporaryDirectory() as tmp:
+            ui = Console(read_plan(), Path(tmp), headless=True, fast=True)
+            self.addCleanup(ui.close)
+
+            def change(editor):
+                editor.findChild(QLineEdit, "confirmations").setText("5")
+                editor.findChild(QLineEdit, "tone_hz").setText("880")
+                editor.apply()
+                return editor.result()
+
+            def resize_window(editor):
+                editor.width.setValue(1.25)
+                editor.apply()
+                return editor.result()
+
+            with patch.object(ModuleEditor, "exec", change):
+                ui.parameters_button.click()
+            ui.algorithms.setCurrentIndex(ui.algorithms.findData("scca"))
+            audio = next(c for c in ui.checks if c.property("module") == "audio_cue")
+            audio.setChecked(False)
+            with patch.object(PlanEditor, "exec", resize_window):
+                ui.edit_button.click()
+            self.assertEqual(ui.current_plan()["algorithm"]["config"], {})
+            ui.algorithms.setCurrentIndex(ui.algorithms.findData("fbscca"))
+            audio.setChecked(True)
+            updated = ui.current_plan()
+            self.assertEqual(updated["window_s"], 1.25)
+            self.assertEqual(updated["algorithm"]["config"]["confirmations"], 5)
+            self.assertEqual(updated["feedback"][-1]["config"]["tone_hz"], 880)
+            ui.load(read_plan())
+            self.assertEqual(ui.current_plan(), read_plan())
+
+    def test_feedback_order_matches_saved_plan_and_preflight(self):
+        with TemporaryDirectory() as tmp:
+            plan = read_plan()
+            plan["feedback"].reverse()
+            ui = Console(plan, Path(tmp), headless=True, fast=True)
+            self.addCleanup(ui.close)
+            path = Path(tmp) / "ordered.json"
+            ui.save_to(path)
+            self.assertEqual(read_plan(path), plan)
+            with patch("bci.app.show_check") as show:
+                ui.check_button.click()
+            report = show.call_args.args[0]
+            expected = [entry["id"] for entry in plan["feedback"]]
+            self.assertEqual([k for k in report["modules"] if k.startswith("feedback/")],
+                             ["feedback/" + k for k in expected])
+            ui.button.click()
+            self.complete(ui)
+            self.assertEqual([e["module"] for e in ui.session.feedback_events], expected)
 
     def test_external_trial_number_survives_console_and_editor(self):
         with TemporaryDirectory() as tmp:

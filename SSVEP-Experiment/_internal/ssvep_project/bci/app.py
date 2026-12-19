@@ -17,7 +17,8 @@ from .components import NAMES
 from .tones import tone_file
 from .modules import Registry
 from .presentation import DisplaySettings, Participant, check_refresh
-from .session import Session
+from .session import Session, preflight
+from .module_editor import ModuleEditor, groups, show_check
 from .plan_editor import PlanEditor, show_history, source_name
 from .devices.sources import source_kind
 from .values import Values, compact
@@ -190,7 +191,8 @@ class Console(QMainWindow):
         self.timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.timer.timeout.connect(self.tick)
         self.inputs = [self.files, self.trial, self.algorithms, *self.checks, self.chooser, self.display_button,
-                       self.new, self.edit_button, self.open_button, self.save_button, self.subject]
+                       self.new, self.edit_button, self.open_button, self.save_button, self.subject,
+                       self.parameters_button, self.check_button]
         self.loading = True
         for control in (self.files, self.algorithms):
             control.currentIndexChanged.connect(self.changed)
@@ -248,9 +250,13 @@ class Console(QMainWindow):
         c.addLayout(actions)
         self.chooser = QComboBox()
         c.addWidget(self.chooser)
-        self.edit_button = button("编辑方案", self.edit, symbol="edit")
-        self.edit_button.setObjectName("panelAction")
-        c.addWidget(self.edit_button)
+        self.edit_button = button("编辑方案", self.edit)
+        self.parameters_button = button("模块参数", self.edit_parameters)
+        options = QHBoxLayout()
+        for control in (self.edit_button, self.parameters_button):
+            control.setObjectName("panelAction")
+            options.addWidget(control, 1)
+        c.addLayout(options)
         c.addSpacing(10)
         c.addWidget(label("被试编号", 13, MUTED, True))
         self.subject = QLineEdit()
@@ -364,6 +370,8 @@ class Console(QMainWindow):
         self.invalid_action = menu.addAction("标记本次无效", lambda: self.operate("mark_invalid"))
         self.skip_action = menu.addAction("跳过当前试次", lambda: self.operate("skip"))
         self.more.setMenu(menu)
+        self.check_button = button("实验前检查", self.check_plan, symbol="check")
+        top.addWidget(self.check_button)
         self.button = button("开始实验", self.toggle, True, "play")
         self.button.setMinimumSize(124, 38)
         for control in (self.pause_button, self.redo_button, self.more, self.button):
@@ -509,17 +517,34 @@ class Console(QMainWindow):
                 item["file"] = selected
             item["trial"] = self.trial.value()
         p["algorithm"] = select_algorithm(p, self.algorithms.currentData())
-        configs = {entry["id"]: entry for entry in p["feedback"]}
         enabled = [c.property("module") for c in self.checks if c.isChecked() and not c.isHidden()]
-        p["feedback"] = [configs.get(k, {"id": k, "config": {}}) for k in enabled]
+        # Sidebar order is only for display. Append new selections after the plan's outputs.
+        configured = {entry["id"] for entry in p["feedback"]}
+        p["feedback"] = [entry for entry in p["feedback"] if entry["id"] in enabled]
+        p["feedback"].extend({"id": k, "config": {}} for k in enabled if k not in configured)
+        for kind, _, spec, entry in groups(p, self.registry):
+            key = kind, spec["id"]
+            if key in self.module_edits:
+                entry["config"] = deepcopy(self.module_edits[key])
         return p
 
-    def load(self, plan, path=None, dirty=False):
+    def remember_parameters(self, plan):
+        for kind, _, spec, entry in groups(plan, self.registry):
+            key = kind, spec["id"]
+            if "config" in entry:
+                self.module_edits[key] = entry["config"]
+            else:
+                self.module_edits.pop(key, None)
+
+    def load(self, plan, path=None, dirty=False, *, keep_drafts=False):
         validate(plan, self.registry)
         files = sources(plan)
         first = files[0]
         self.loading = True
         self.plan = deepcopy(plan)
+        if not keep_drafts:
+            self.module_edits = {}
+        self.remember_parameters(self.plan)
         self.files.clear()
         maximum = max(9999, first["trial"])
         if source_kind(first) == "simulated":
@@ -601,8 +626,29 @@ class Console(QMainWindow):
             plan["name"] = "新建实验方案"
         dialog = PlanEditor(plan, self)
         if dialog.exec() and (not new or self.discard_ok()):
-            self.load(dialog.plan, dirty=True)
+            self.load(dialog.plan, dirty=True, keep_drafts=not new)
         dialog.deleteLater()
+
+    def edit_parameters(self):
+        plan = self.current_plan()
+        dialog = ModuleEditor(plan, self.registry, self)
+        if dialog.exec() and dialog.plan != plan:
+            # Keep the source selector and the drafts of other modules intact.
+            self.remember_parameters(dialog.plan)
+            self.changed()
+        dialog.deleteLater()
+
+    def check_plan(self):
+        try:
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                report = preflight(self.current_plan(), self.registry)
+            finally:
+                QApplication.restoreOverrideCursor()
+        except Exception as exc:
+            QMessageBox.warning(self, "检查未通过", str(exc))
+            return
+        show_check(report, self)
 
     def save_to(self, path):
         if path.resolve() in BUILTIN_PLANS:
@@ -641,6 +687,8 @@ class Console(QMainWindow):
             control.setVisible(active)
         for control in self.inputs:
             control.setEnabled(not active)
+        self.check_button.setVisible(not active)
+        self.parameters_button.setEnabled(not active and any(groups(self.current_plan(), self.registry)))
         self.display_button.setEnabled(not active and not self.simulated and bool(self.plan["paradigm"]))
         self.rating_bar.hide()
         self.note.show()
@@ -675,8 +723,7 @@ class Console(QMainWindow):
             needs_grid = self.registry.requires_frequencies("algorithms", self.algorithms.itemData(i))
             self.algorithms.model().item(i).setEnabled(not self.simulated or not needs_grid)
         for box in self.checks:
-            if self.registry.requires_frequencies("feedback", box.property("module")):
-                box.setVisible(not self.simulated and self.output_type != "channels")
+            box.setVisible(self.registry.feedback_enabled(box.property("module"), self.output_type, self.simulated))
         self.targets.setVisible(self.frequency_mode)
         self.values.setVisible(not self.frequency_mode)
         self.output_title.setText("候选目标" if self.frequency_mode else
@@ -697,7 +744,7 @@ class Console(QMainWindow):
         self.wave.session = None
         self.wave.update()
         self.state.setText("等待回放")
-        algorithm = select_algorithm(self.plan, self.algorithms.currentData())
+        algorithm = self.current_plan()["algorithm"]
         self.rules.setVisible(uses_confirmation(algorithm))
         if uses_confirmation(algorithm):
             config = algorithm.get("config", {})

@@ -1,1 +1,13 @@
-{"id":"channel_rms","name":"通道均方根 (RMS)","version":"1.0.0","output":"channels"}
+{
+  "id": "channel_rms",
+  "name": "通道均方根 (RMS)",
+  "version": "1.1.0",
+  "output": "channels",
+  "parameters": {
+    "remove_mean": {
+      "type": "bool",
+      "label": "计算前逐通道去均值",
+      "default": false
+    }
+  }
+}
