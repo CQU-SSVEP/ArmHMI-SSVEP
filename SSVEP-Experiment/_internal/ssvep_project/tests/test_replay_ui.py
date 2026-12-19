@@ -1,0 +1,132 @@
+"""Exercise the Qt controls through the offline path without playing system audio."""
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+
+from tests.qt_case import QtCase
+
+from bci.app import Console
+from bci.modules import Registry
+from bci.plans import DEMO_PLAN, read_plan
+from bci.plan_editor import PlanEditor
+
+
+class ConsoleTest(QtCase):
+
+    def test_discovered_paradigm_and_algorithm_keep_independent_config(self):
+        registry = Registry()
+        for kind, key in (("algorithms", "lab_spectrum"), ("paradigms", "lab_trial")):
+            registry.entries[kind, key] = dict(id=key, name=key, version="0.1.0")
+        plan = read_plan()
+        plan["paradigm"] = dict(id="lab_trial", config={"full_trial": True, "cue_s": .5})
+        plan["algorithm"] = dict(id="lab_spectrum", config={"min_share": .25})
+        with TemporaryDirectory() as tmp, patch("bci.app.Registry", return_value=registry):
+            ui = Console(plan, Path(tmp), headless=True, fast=True)
+            self.addCleanup(ui.close)
+            dialog = PlanEditor(ui.current_plan(), ui)
+            self.assertEqual(dialog.mode.currentData(), "lab_trial")
+            self.assertFalse(dialog.threshold.isEnabled())
+            dialog.mode.setCurrentIndex(dialog.mode.findData("ssvep_selection"))
+            self.assertNotIn("full_trial", dialog.config)
+            dialog.mode.setCurrentIndex(dialog.mode.findData("lab_trial"))
+            dialog.apply()
+            self.assertEqual(dialog.plan, plan)
+            ui.algorithms.setCurrentIndex(ui.algorithms.findData("fbscca"))
+            self.assertEqual(ui.current_plan()["algorithm"]["config"], {})
+            ui.algorithms.setCurrentIndex(ui.algorithms.findData("lab_spectrum"))
+            path = Path(tmp) / "plan.json"
+            ui.save_to(path)
+            ui.open_path(path)
+            self.assertEqual(ui.current_plan(), plan)
+
+    def test_stop_switch_replay(self):
+        with TemporaryDirectory() as tmp:
+            ui = Console(read_plan(), Path(tmp), headless=True, fast=True)
+            self.addCleanup(ui.close)
+            ui.button.click()
+            self.assertFalse(ui.files.isEnabled())
+            ui.tick()
+            ui.button.click()
+            self.assertEqual(ui.session.summary["status"], "stopped")
+            self.assertTrue(ui.files.isEnabled())
+            ui.algorithms.setCurrentIndex(ui.algorithms.findData("scca"))
+            next(box for box in ui.checks if box.property("module") == "audio_cue").setChecked(False)
+            ui.button.click()
+            self.complete(ui)
+            self.assertEqual(ui.targets.selected, 13.25)
+            self.assertTrue((ui.session.directory / "preview.png").is_file())
+            self.assertFalse((ui.session.directory / "cue.wav").exists())
+            ui.algorithms.setCurrentIndex(ui.algorithms.count()-1)
+            self.assertIsNone(ui.targets.selected)
+            ui.button.click()
+            self.complete(ui)
+            self.assertFalse(ui.session.windows)
+            self.assertEqual(ui.session.position, 1114)
+
+    def complete(self, ui):
+        for _ in range(200):
+            if not ui.timer.isActive():
+                break
+            if ui.session.pending:
+                ui.session.pending.result(timeout=10)
+            ui.tick()
+        self.assertEqual(ui.session.summary["status"], "complete")
+        self.assertEqual(ui.state.text(), "回放完成")
+
+    def test_editor_reorder_save_reload_and_pause(self):
+        with TemporaryDirectory() as tmp:
+            ui = Console(read_plan(), Path(tmp), headless=True, fast=True)
+            self.addCleanup(ui.close)
+            ui.open_path(DEMO_PLAN)
+            dialog = PlanEditor(ui.current_plan(), ui)
+            dialog.name.setText("顺序验证")
+            dialog.move(1)
+            dialog.duplicate()
+            dialog.remove()
+            dialog.cue.setValue(.5)
+            dialog.apply()
+            ui.load(dialog.plan, dirty=True)
+            ui.subject.setText("S01")
+            path = Path(tmp) / "plan.json"
+            ui.save_to(path)
+            ui.switch_plan(0)
+            ui.open_path(path)
+            self.assertFalse(ui.dirty)
+            self.assertEqual(ui.current_plan(), dialog.plan)
+            self.assertNotIn("S01", path.read_text(encoding="utf-8"))
+            ui.button.click()
+            self.assertEqual(ui.session.phase, "cue")
+            self.assertFalse(ui.chooser.isEnabled())
+            for _ in range(5):
+                ui.tick()
+            ui.pause_button.click()
+            self.assertFalse(ui.timer.isActive())
+            self.assertTrue(ui.session.paused)
+            ui.pause_button.click()
+            self.assertEqual(ui.session.attempt, 2)
+            ui.invalid_action.trigger()
+            ui.redo_button.click()
+            self.assertEqual(ui.session.attempt, 3)
+            self.complete(ui)
+            s = ui.session
+            self.assertEqual([a["status"] for a in s.attempts[:2]], ["interrupted", "replaced"])
+            self.assertTrue(s.attempts[1]["invalid"])
+            self.assertEqual([a["decision"] for a in s.attempts if a["valid"]], [9.75, 13.25, 13.75])
+            self.assertTrue(ui.history.isEnabled())
+            self.assertTrue(ui.chooser.isEnabled())
+
+    def test_stop_from_pause_preserves_execution(self):
+        with TemporaryDirectory() as tmp:
+            ui = Console(read_plan(), Path(tmp), headless=True, fast=True)
+            self.addCleanup(ui.close)
+            ui.button.click()
+            ui.tick()
+            ui.pause_button.click()
+            ui.button.click()
+            self.assertEqual(ui.session.summary["samples"], 64)
+            self.assertEqual(ui.session.summary["status"], "stopped")
+            self.assertEqual(len(ui.session.attempts), 1)
+            self.assertEqual(ui.session.attempts[0]["status"], "interrupted")

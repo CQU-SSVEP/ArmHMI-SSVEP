@@ -1,0 +1,109 @@
+# 接入自己的实验模块
+
+当前接口以 [modules.py](modules.py) 和 [Session](session.py) 为准。已有组件能完成的实验，优先在[方案编辑器](README.md)配置。需要新行为时，选下面一类模块。
+
+| 想改变什么 | 目录 | 入口返回值 | 示例 |
+|---|---|---|---|
+| 信号如何变成预测、何时确认 | `algorithms/<id>/` | 有 `predict(window)` 的对象 | [频谱示例](templates/algorithms.py) |
+| 试次准备、提示、确认后的行为 | `paradigms/<id>/` | 有 `after_decision(decision)` 的对象 | [整段取窗](templates/paradigms.py) |
+| 收到一次新决策后如何反馈 | `feedback/<id>/` | 可调用对象 `preview(decision, directory)` | [生成确认音](templates/feedback.py) |
+
+一份方案可选一个范式、一个算法、多个反馈。多模型融合在单个算法模块内部完成。当前界面按 SSVEP 频率解释结果，支持文件回放和本地反馈预览。新增刺激类型、任意分支流程、向量可视化或硬件输出需要讨论底座接口。
+
+## 从零跑通一个算法
+
+先读仓库根目录的 [AGENTS.md](../../../../AGENTS.md)。以下命令用于个人开发副本或已确认隔离的测试副本。首次安装见[环境说明](README.md#首次配置)。在仓库根目录打开 PowerShell，先核对实际目录和解释器。
+
+```powershell
+$py = (Resolve-Path .\.venv\Scripts\python.exe).Path
+(Resolve-Path .).Path
+& $py -I -B -c "import sys; print(sys.executable, sys.version)"
+$out = Join-Path ([IO.Path]::GetTempPath()) "bci-module-runs"
+$out
+Set-Location .\SSVEP-Experiment\_internal\ssvep_project
+```
+
+确认输出目录属于测试用途。将 `lab_spectrum` 换成自己的标识，创建命令只运行一次。已经存在的目录不会被覆盖。
+
+```powershell
+& $py -B -m bci.new_module algorithms lab_spectrum --name "频谱练习"
+& $py -B -m unittest bci.algorithms.lab_spectrum.test_replay -v
+& $py -B -m bci --headless --fast --plan bci/algorithms/lab_spectrum/example.json --output $out
+```
+
+最后一条命令输出 JSON，`directory` 指向本次记录。退出码应为 0。示例使用 S01 的 13.25 Hz 第 1 试次，首窗最高能量在 11.75 Hz，占比约 0.188。9 窗均未达到 0.25，预期有预测、无确认、无反馈。这个简单算法用于演示接口。用同一段信号跑内置 FBSCCA 可核对成功确认的路径。
+
+```powershell
+& $py -B -m bci --headless --fast --output $out
+```
+
+另外两类模块各有可运行模板。只创建本次需要的目录。
+
+```powershell
+& $py -B -m bci.new_module paradigms lab_trial --name "整段取窗"
+& $py -B -m bci.new_module feedback lab_chime --name "确认音练习"
+```
+
+创建后重启应用。主界面可选算法和反馈，范式在“编辑方案 → 运行方式”。选择“打开”加载模块的 `example.json`，即可带入该示例的专属参数。切换模块时使用新模块自己的配置或默认值。
+
+## 一个目录交付什么
+
+- `module.json` 只放发现信息，例如 `{"id":"lab_spectrum","name":"频谱练习","version":"0.1.0"}`。标识与目录名一致，在同类中唯一，提交后保持稳定。改变行为时更新版本。
+- `module.py` 提供 `create(config, info)`。实现代码和辅助文件放在同一目录，内部使用相对导入。无需注册到主窗口。扫描只读清单，创建选中模块时才导入 Python。
+- `example.json` 保存最小回放方案。参数写在相应模块的 `config` 内。内置样本使用 `@samples/`，外部信号文件相对于方案目录解析。私有模型路径由模块解释，建议相对于 `Path(__file__).parent` 解析，说明权重放置方式。
+- `test_replay.py` 和 `README.md` 应随实现一起改。写清输入、依赖、参数默认值、预期判定和复现命令。不要把模板断言当成新算法的验收标准。
+
+## Python 接口与职责
+
+`config` 是该模块参数的副本。每次创建时只传配置和只读的 `SignalInfo`，包含采样率 `rate`（Hz）、按列排列的 `channels`、单位 `unit` 和候选频率 `frequencies`。算法另收到方案的 `window_s`。不要从样本文件名、真实标签或后续数据推断答案。
+
+### 算法
+
+每次试次执行创建新实例，包括重做和恢复。单个工作线程依次调用 `predict`。输入为二维 NumPy 数组，形状是 `(样本数, 通道数)`，相邻窗口可重叠。默认示例为 `(512, 8)`，步长 64 点。返回 [Prediction](modules.py)。
+
+```python
+from bci.modules import Prediction
+
+# 当前预测有值，暂时没有新决策。
+prediction = Prediction(value=13.25, score=0.48, decision=None, details={"streak": 1})
+```
+
+- `value` 表示本窗预测，`score` 可省略。仅在需要触发反馈时给出 `decision`。数值 0 是有效决策，`None` 表示不触发。连续模式下重复返回决策会重复反馈。
+- `details` 存放诊断信息，可选的 `scores` 顺序与候选频率一致。返回值须能写入 JSON，数组用 `.tolist()`，标量用 `.item()`，避免 NaN 和无穷值。
+- 同时提供 `threshold` 和 `confirmations` 可使用控制台的连续确认控件。阈值范围为 0～1，确认窗数为正整数。判定逻辑仍由算法实现，其他参数放入样例配置。
+
+### 范式
+
+每个会话创建一次。可复用 [CuedParadigm](components.py) 的 `before`、`cue_s`、`rest_s`、`rating_s`、`rating_every`、布局和相位设置，或直接实现 `after_decision`。查看[组件示例方案](examples/ssvep/presentation.json)。
+
+收到决策后返回 `"feedback"` 会停止本试次的新取窗，保留信号到试次结束。返回 `"running"` 会继续取窗。两种返回值都会分发当前决策。暂停和重做由会话管理。跨试次复用的范式实例不应保存算法命中次数。
+
+### 反馈
+
+每个已选反馈在会话内各有一个实例，只收到已确认的决策及本次记录目录 `Path`。当前界面支持以下预览。
+
+| 返回字典 | 效果 |
+|---|---|
+| `{"kind":"highlight","frequency":13.25}` | 高亮对应的候选频率 |
+| `{"kind":"sound","file":"lab_chime.wav"}` | 由界面处理本次目录里的音频，离屏时只写文件 |
+
+使用独立文件名，避免多路输出相互覆盖。工厂、范式和反馈都在主线程运行，避免阻塞或直接操纵 Qt、串口、网络与播放器。模块可实现无参 `close()`，会话结束时底座等待在途推理后统一释放。可选依赖在选用模块时加载。离屏运行仍会执行所选模块的 Python 代码。
+
+## 让 AI Agent 接手
+
+可复制下面的任务给自己的 Agent，替换模块名和研究目标。
+
+> 先读根目录 AGENTS.md 和 bci/DEVELOPMENT.md，核对开发目录、解释器和输出位置。把我的算法接入 algorithms/lab_spectrum。先跑模板，再替换 predict，保留能复现的样例和测试。只在本模块内改动。若公共接口缺少能力，单列缺口和最小改动建议。离屏验证，禁用外设，不改正式副本。报告实际运行命令、退出码、记录路径和未覆盖场景。
+
+## 提交前验收
+
+1. 运行本模块测试、样例和以下全量命令。全量测试会发现三类目录里的 `test_replay.py`。对他人 PR 的 AI 检查和执行先取得人的授权。
+2. 核对 `snapshot.json` 中的模块 ID、版本、配置和 `external_output=false`。检查 `events.jsonl` 的输入区间、判定以及各路反馈。用 `summary.json` 和 `session.h5` 核对有效性与原始样本数。记录中的执行编号从 1 开始，窗口区间左闭右开。
+3. 内置 FBSCCA 基线应在 `[38,550)`、`[102,614)`、`[166,678)` 三窗后确认 13.25 Hz，同一决策产生高亮和确认音两个预览。涉及状态的改动另测暂停、重做、迟到结果和无确认路径。
+4. 按 [PR 模板](../../../../.github/PULL_REQUEST_TEMPLATE.md) 提交。贴脱敏的结果摘要，保留原始数据和完整输出在本机。合并、真机验证、更新正式版分别处理。
+
+```powershell
+& $py -B -m unittest discover -s tests -v
+```
+
+若看不到新模块，先核对目录名、清单、入口和启动时的错误提示，随后重启。若只在选用时失败，检查依赖和 `create` 返回类型。若预测存在但没有反馈，先查 `decision` 和方案中启用的反馈列表。
