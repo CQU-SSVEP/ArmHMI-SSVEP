@@ -15,7 +15,8 @@ from .markers import AUTOMATIC, marker_table
 from .modules import Prediction, Registry
 from .performance import Performance
 from .parameters import parameters
-from .plans import DEFAULT_PLAN, read_plan, sources, validate
+from .portable import differences, provenance
+from .plans import DEFAULT_PLAN, filter_feedback, read_plan, sources, validate
 from .storage.record import Record
 
 HISTORY_LIMIT = 128
@@ -65,12 +66,9 @@ class RunSetup:
             if plan["algorithm"] and source.onset + self.width > source.sample_count:
                 raise ValueError(f"第 {number} 项不足一个完整窗口")
 
-        # Match the console when an algorithm override hides frequency-only feedback.
-        algorithm = (self.plan["algorithm"] or {}).get("id")
-        output = self.registry.entries.get(("algorithms", algorithm), {}).get("output")
-        simulated = any(source_kind(item) == "simulated" for item in self.sources)
-        self.plan["feedback"] = [entry for entry in self.plan["feedback"]
-                                 if self.registry.feedback_enabled(entry["id"], output, simulated)]
+        filter_feedback(self.plan, self.registry)
+        self.provenance = provenance(self.plan, self.registry)
+        self.warnings = differences(self.plan.get("saved_with"), self.provenance)
         self.versions = {}
         self.parameters = {}
         self.paradigm = self._build("paradigms", self.plan["paradigm"], resources)
@@ -105,7 +103,8 @@ def preflight(plan, registry=None):
         setup = RunSetup(plan, registry, resources)
         return dict(trials=len(setup.trials), rate=setup.rate, channels=len(setup.info.channels),
                     width=setup.width, step=setup.step, modules=setup.versions, parameters=setup.parameters,
-                    markers=setup.markers, reuse_algorithm=setup.reuse, mode="offline", external_output=False)
+                    markers=setup.markers, reuse_algorithm=setup.reuse, mode="offline", external_output=False,
+                    provenance=setup.provenance, warnings=setup.warnings)
 
 
 class Session(RunSetup):
@@ -139,6 +138,7 @@ class Session(RunSetup):
                             onset=self.onset, width=self.width, step=self.step,
                             source_kinds=[source_kind(item) for item in self.sources],
                             markers=self.markers, clock=clock_mode, version=__version__,
+                            provenance=self.provenance, warnings=self.warnings,
                             mode="offline", external_output=False)
             self.record = Record(Path(output), self.source, snapshot)
             self.directory = self.record.directory

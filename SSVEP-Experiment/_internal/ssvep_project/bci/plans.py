@@ -8,7 +8,7 @@ from tempfile import NamedTemporaryFile
 
 from .components import validate_presentation
 from .devices.sources import source_kind, validate_source
-from .modules import ROOT
+from .modules import ROOT, Registry
 from .parameters import parameters
 from .markers import validate_markers
 
@@ -48,12 +48,32 @@ def select_algorithm(plan, key):
     return {"id": key, "config": {}} if key else None
 
 
-def validate(plan, registry=None):
+def filter_feedback(plan, registry):
+    """Apply the same output compatibility rules in headless runs and exports as in the console."""
+    name = (plan["algorithm"] or {}).get("id")
+    output = registry.entries.get(("algorithms", name), {}).get("output")
+    simulated = any(source_kind(item) == "simulated" for item in sources(plan))
+    plan["feedback"] = [entry for entry in plan["feedback"]
+                        if registry.feedback_enabled(entry["id"], output, simulated)]
+
+
+def selections(plan):
+    for kind, entries in (("paradigms", [plan["paradigm"]]), ("algorithms", [plan["algorithm"]]),
+                          ("feedback", plan["feedback"])):
+        for entry in entries:
+            if entry is not None or kind == "feedback":
+                yield kind, entry
+
+
+def validate(plan, registry=None, *, allow_missing=False):
     if not isinstance(plan, dict) or not isinstance(plan.get("name"), str) or not plan["name"].strip():
         raise ValueError("请输入方案名称")
     if ("trials" in plan) == ("source" in plan):
         raise ValueError("方案应提供试次列表或单个样本")
     validate_markers(plan.get("markers", {}))
+    saved = plan.get("saved_with", {})
+    if not isinstance(saved, dict) or not all(isinstance(saved.get(k, {}), dict) for k in ("modules", "files")):
+        raise ValueError("方案版本信息格式有误")
     items = sources(plan)
     if not isinstance(items, list) or not items:
         raise ValueError("请至少添加一个试次")
@@ -61,7 +81,7 @@ def validate(plan, registry=None):
         raise ValueError("多试次方案需要选择范式")
     for idx, item in enumerate(items, 1):
         try:
-            validate_source(item, SAMPLES)
+            validate_source(item, SAMPLES, allow_missing=allow_missing)
         except ValueError as exc:
             raise ValueError(f"第 {idx} 项{exc}") from exc
     for key in ("window_s", "step_s"):
@@ -70,23 +90,20 @@ def validate(plan, registry=None):
     if not isinstance(plan["feedback"], list):
         raise ValueError("反馈应为列表")
     simulated = any(source_kind(item) == "simulated" for item in items)
-    for kind, entries in (("paradigms", [plan["paradigm"]]), ("algorithms", [plan["algorithm"]]),
-                          ("feedback", plan["feedback"])):
-        seen = set()
-        for entry in entries:
-            if entry is None and kind != "feedback":
-                continue
-            if not isinstance(entry, dict) or not isinstance(entry.get("config", {}), dict):
-                raise ValueError("模块配置应为对象")
-            if not isinstance(entry.get("id"), str) or entry["id"] in seen:
-                raise ValueError("模块标识缺失或重复")
-            seen.add(entry["id"])
-            if registry and (kind, entry["id"]) not in registry.entries:
-                raise ValueError(f"未找到模块 {kind}/{entry['id']}")
-            if registry:
-                parameters(registry.entries[kind, entry["id"]], entry.get("config", {}))
-            if simulated and registry and registry.requires_frequencies(kind, entry["id"]):
-                raise ValueError(f"模拟信号没有候选频率，请更换模块 {entry['id']} 或选择多通道模拟方案")
+    seen = set()
+    for kind, entry in selections(plan):
+        if not isinstance(entry, dict) or not isinstance(entry.get("config", {}), dict):
+            raise ValueError("模块配置应为对象")
+        name = entry.get("id")
+        if not isinstance(name, str) or (kind, name) in seen:
+            raise ValueError("模块标识缺失或重复")
+        seen.add((kind, name))
+        if registry:
+            if (kind, name) not in registry.entries:
+                raise ValueError(f"未找到模块 {kind}/{name}")
+            parameters(registry.entries[kind, name], entry.get("config", {}))
+            if simulated and registry.requires_frequencies(kind, name):
+                raise ValueError(f"模拟信号没有候选频率，请更换模块 {name} 或选择多通道模拟方案")
     if plan["paradigm"] and plan["paradigm"]["id"] == "ssvep_selection":
         validate_presentation(plan["paradigm"].get("config", {}))
     if uses_confirmation(plan["algorithm"]):
@@ -95,8 +112,13 @@ def validate(plan, registry=None):
             raise ValueError("阈值范围为 0～1，确认窗数应为正整数")
 
 
-def read_plan(path=DEFAULT_PLAN):
-    path = Path(path)
+def plan_file(path):
+    path = Path(path).resolve()
+    return path / "experiment.json" if path.is_dir() else path
+
+
+def read_plan(path=DEFAULT_PLAN, *, allow_missing=False):
+    path = plan_file(path)
     data = json.loads(path.read_text(encoding="utf-8-sig"))
     try:
         for item in sources(data):
@@ -107,7 +129,22 @@ def read_plan(path=DEFAULT_PLAN):
                 item["file"] = str(SAMPLES / Path(name).name)
             else:
                 item["file"] = str((path.parent / name).resolve())
-        validate(data)
+        validate(data, allow_missing=allow_missing)
+        declared = data.get("saved_with", {}).get("files", {})
+        registry = None
+        for kind, entry in selections(data):
+            config = entry.get("config", {})
+            for key, value in config.items():
+                if isinstance(value, str) and value.startswith("@plan/"):
+                    if f"{kind}/{entry['id']}.{key}" not in declared:
+                        registry = registry or Registry()
+                        spec = registry.entries.get((kind, entry["id"]), {})
+                        if spec.get("parameters", {}).get(key, {}).get("type") != "file":
+                            continue
+                    file = (path.parent / value[6:]).resolve()
+                    if not file.is_relative_to(path.parent):
+                        raise ValueError(f"{entry['id']}.{key} 文件不在方案目录中")
+                    config[key] = str(file)
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError(f"方案文件格式有误：{exc}") from exc
     return data
@@ -128,6 +165,17 @@ def save_plan(plan, path):
             item["file"] = Path(os.path.relpath(item["file"], path.parent)).as_posix()
         except ValueError:  # Different Windows volumes.
             item["file"] = str(Path(item["file"]).resolve())
+    for kind, entry in selections(saved):
+        for key, value in entry.get("config", {}).items():
+            field = f"{kind}/{entry['id']}.{key}"
+            if field in saved.get("saved_with", {}).get("files", {}) and isinstance(value, str):
+                file = Path(value)
+                if file.is_absolute() and file.is_relative_to(path.parent):
+                    entry["config"][key] = "@plan/" + file.relative_to(path.parent).as_posix()
+    write_json(saved, path)
+
+
+def write_json(saved, path):
     text = json.dumps(saved, ensure_ascii=False, allow_nan=False, indent=2)
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8") as f:

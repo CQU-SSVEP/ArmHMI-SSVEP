@@ -50,7 +50,7 @@ Set-Location .\SSVEP-Experiment\_internal\ssvep_project
 
 - `module.json` 只放发现信息，例如 `{"id":"lab_spectrum","name":"频谱练习","version":"0.1.0"}`。标识与目录名一致，在同类中唯一，提交后保持稳定。改变行为时更新版本。
 - `module.py` 提供 `create(config, info)`。实现代码和辅助文件放在同一目录，内部使用相对导入。无需注册到主窗口。扫描只读清单，创建选中模块时才导入 Python。
-- `example.json` 保存最小回放方案。参数写在相应模块的 `config` 内。内置样本使用 `@samples/`，外部信号文件相对于方案目录解析。私有模型路径由模块解释，建议相对于 `Path(__file__).parent` 解析，说明权重放置方式。
+- `example.json` 保存最小回放方案。参数写在相应模块的 `config` 内。内置样本使用 `@samples/`，外部信号文件相对于方案目录解析。模型与素材请声明为 `file` 类型，以便重选、迁移和核对。
 - `test_replay.py` 和 `README.md` 应随实现一起改。写清输入、依赖、参数默认值、预期判定和复现命令。不要把模板断言当成新算法的验收标准。
 
 ## 声明可配置参数
@@ -68,9 +68,16 @@ Set-Location .\SSVEP-Experiment\_internal\ssvep_project
 ```
 
 - 每项需要 `type` 和 `default`，可提供 `label`。另支持 `int`、`bool`、`str`。数值可设包含边界的 `min`、`max`。`choice` 使用字符串列表。`window_s` 由底座提供。
-- 方案的 `config` 覆盖默认值，未声明的私有字段仍会原样传递。文件相对模块目录解析，初始化前检查存在并把绝对路径传给 `create`，不会改写原方案。模型权重和个人路径留在本机。
+- 方案的 `config` 覆盖默认值，未声明的私有字段仍会原样传递。普通相对路径仍按模块目录解析。底座在初始化前检查文件并将绝对路径传给 `create`。模型权重和个人路径不得随代码提交。
 - 在 `create(config, info)` 中检查模型输入、通道顺序、依赖和设备可用性，失败时抛出含修复建议的异常。设备选项由算法解释，建议自动模式在 CUDA 不可用时回退 CPU。底座不导入深度学习框架。
 - 运行 `python -B -m bci --check --plan bci/algorithms/lab_spectrum/example.json`。预检与实际启动共用数据源和模块初始化，预检完成即释放，不创建记录、不调用 `predict` 或反馈。单独预检和正式启动是两次独立加载。
+
+## 交接与复现
+
+- 用 [导出方案目录](README.md#迁移实验方案) 或 `export_plan(plan, destination)` 交接。算法的 `file` 参数进入 `models/`，范式与反馈的文件进入 `assets/`。目录只在需要时创建。模块代码和依赖仍由平台提供。
+- 例如导出后的 `"weights": "@plan/models/model.pt"` 从 `experiment.json` 所在目录解析。不要在模块内拼接个人路径。私有字段原样保留，导出前检查其中是否含敏感信息或未声明的外部资源。
+- `saved_with` 记录导出时的平台版本、模块版本和文件 SHA-256。运行快照 `provenance` 记录实际值。更换同名模型也会产生警告。版本号来自模块清单，模块行为变化时请更新版本。
+- `revision` 由有效配置、文件名和已声明资源的内容标识计算。界面显示前 12 位。信号只计文件名和试次，不扫描大体积原始文件。核对原始数据是否相同需另行比较。检查和启动时会读取模型与素材，运行中请勿替换文件。
 
 ## 数据源与回放
 

@@ -12,6 +12,8 @@ v0.5 通过 [模块清单](SSVEP-Experiment/_internal/ssvep_project/bci/DEVELOPM
 
 v0.6 支持[软件事件与标记](SSVEP-Experiment/_internal/ssvep_project/bci/README.md#事件标记与运行监测)。方案可覆盖范式的默认编码表，每场记录冻结实际含义。HDF5 按执行切片读取，波形及结果预览使用有限缓存，完整事件按序写盘。监测统计软件推理、反馈预览耗时与积压。硬件打标、物理延迟测量和独立写入任务仍未接入。
 
+v0.7 支持[方案目录迁移](SSVEP-Experiment/_internal/ssvep_project/bci/README.md#迁移实验方案)。导出时固定实际声明参数和 Marker 表。目标机按标识加载本机模块，预检时比较平台、模块版本与模型和素材的内容标识。运行快照保留导出信息与实际使用值。单文件 JSON 继续可用。
+
 ## 1. 总体方案
 
 采用单进程 Python 桌面应用。**一份方案描述实验，一次会话管理运行，一份记录保存实际发生的事情。** 学生在独立目录编写普通 Python 模块。底座按目录发现模块，按方案加载，按会话创建实例。
