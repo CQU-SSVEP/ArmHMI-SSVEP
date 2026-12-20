@@ -22,7 +22,8 @@ from .markers import AUTOMATIC
 from .presentation import DisplaySettings, Participant, check_refresh
 from .session import Session, preflight
 from .module_editor import ModuleEditor, groups, show_check
-from .plan_editor import PlanEditor, show_history, source_name
+from .history import History
+from .plan_editor import PlanEditor, source_name
 from .devices.sources import source_kind
 from .values import Values, compact
 from .style import (BLUE, CENTER, CSS, GREEN, INK, MUTED, PAPER, Switch, button, divider,
@@ -199,7 +200,7 @@ class Console(QMainWindow):
         self.inputs = [self.files, self.trial, self.algorithms, *self.checks, self.chooser, self.display_button,
                        self.new, self.edit_button, self.open_button, self.save_button, self.export_button,
                        self.subject,
-                       self.parameters_button, self.check_button]
+                       self.parameters_button, self.check_button, self.history]
         self.loading = True
         for control in (self.files, self.algorithms):
             control.currentIndexChanged.connect(self.changed)
@@ -448,7 +449,7 @@ class Console(QMainWindow):
         self.monitor_button = button("运行监测", self.show_monitor)
         self.monitor_button.setObjectName("link")
         footer.addWidget(self.monitor_button)
-        self.history = button("试次记录", lambda: show_history(self.session, self), symbol="history")
+        self.history = button("实验记录", self.open_history, symbol="history")
         self.folder = button("打开目录", self.open_folder, symbol="folder")
         self.folder.setToolTip("打开记录目录")
         for control, name in ((self.history, "history"), (self.folder, "folder")):
@@ -707,6 +708,12 @@ class Console(QMainWindow):
             self.path.setToolTip(str(path))
         dialog.deleteLater()
 
+    def open_history(self):
+        current = self.session.directory if self.session and self.session.done else None
+        dialog = History(self.output, self, selected=current)
+        dialog.exec()
+        dialog.deleteLater()
+
     def open_folder(self):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.session.directory)))
 
@@ -795,7 +802,6 @@ class Console(QMainWindow):
         self.path.setToolTip("")
         self.path.setText("方案已修改，点击“另存为”保存" if self.dirty else "记录将在回放时自动保存")
         self.folder.setEnabled(False)
-        self.history.setEnabled(False)
         self.monitor_button.setEnabled(False)
         if self.monitor is not None:
             self.monitor.close()
@@ -1144,13 +1150,11 @@ class Console(QMainWindow):
             self.state.setText("回放失败")
             self.path.setText(str(error))
             self.folder.setEnabled(s is not None)
-            self.history.setEnabled(bool(s and s.summary))
             if self.headless:
                 print(repr(error))
                 QApplication.exit(1)
             return
         self.folder.setEnabled(True)
-        self.history.setEnabled(True)
         complete = s.summary["status"] == "complete"
         self.state.setText("回放完成" if complete else "已停止")
         if s.last_decision is None:

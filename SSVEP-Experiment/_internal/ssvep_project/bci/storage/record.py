@@ -10,7 +10,9 @@ import h5py
 
 class Record:
     def __init__(self, root, source, snapshot):
-        name = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid4().hex[:8]
+        now = datetime.now().astimezone()
+        snapshot = dict(snapshot, started_at=now.isoformat(timespec="seconds"))
+        name = now.strftime("%Y%m%d-%H%M%S") + "-" + uuid4().hex[:8]
         self.directory = root / name
         self.directory.mkdir(parents=True)
         with ExitStack() as stack:
