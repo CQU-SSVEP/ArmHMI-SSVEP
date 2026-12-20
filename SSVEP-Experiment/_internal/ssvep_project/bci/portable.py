@@ -95,7 +95,7 @@ def differences(saved, actual):
     for key, item in actual["files"].items():
         if key in saved.get("files", {}) and item != saved["files"][key]:
             notes.append(f"{key} 文件名或内容已变化")
-    if saved.get("revision") != actual["revision"]:
+    if "recording_revision" not in saved and saved.get("revision") != actual["revision"]:
         notes.append("当前方案或资源与导出时不同")
     return notes
 

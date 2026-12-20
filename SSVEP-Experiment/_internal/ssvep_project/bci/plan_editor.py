@@ -3,10 +3,9 @@ from copy import deepcopy
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
-    QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QMessageBox,
+    QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMessageBox,
     QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
@@ -16,7 +15,7 @@ from .markers import marker_table
 from .event_ui import MarkerEditor
 from .devices.sources import source_kind
 from .plans import SAMPLES, SIMULATED_PLAN, read_plan, set_sources, sources, uses_confirmation, validate
-from .style import GREEN, INK, MUTED, button, divider, label
+from .style import INK, MUTED, button, divider, label
 
 
 def decimal(low, high, value, step=.1):
@@ -434,58 +433,3 @@ class PlanEditor(QDialog):
             return
         self.plan = p
         self.accept()
-
-
-def show_history(session, parent):
-    dialog = QDialog(parent)
-    dialog.setWindowTitle("试次记录")
-    dialog.resize(932, min(590, 188+len(session.attempts)*40))
-    layout = QVBoxLayout(dialog)
-    layout.setContentsMargins(24, 20, 24, 18)
-    layout.setSpacing(14)
-    heading = QHBoxLayout()
-    heading.addWidget(label("试次记录", 21, INK, True))
-    heading.addSpacing(8)
-    heading.addWidget(label(session.plan["name"], 14, MUTED))
-    heading.addStretch()
-    heading.addWidget(label(f"有效 {session.summary['valid_trials']} / {len(session.trials)}"
-                            f"   ·   共 {len(session.attempts)} 次执行", 13, MUTED))
-    layout.addLayout(heading)
-    columns = ["执行号", "计划试次", "尝试次数", "目标 / Hz", "状态", "判定", "原始样本区间"]
-    if session.rating_duration:
-        columns.append("疲劳评分")
-    table = QTableWidget(len(session.attempts), len(columns))
-    table.setHorizontalHeaderLabels(columns)
-    table.setColumnHidden(3, not any("target_hz" in row for row in session.attempts))
-    table.verticalHeader().hide()
-    table.verticalHeader().setDefaultSectionSize(40)
-    table.setShowGrid(False)
-    table.setAlternatingRowColors(True)
-    table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-    table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-    table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-    table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-    table.horizontalHeader().setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
-    names = dict(interrupted="中断", replaced="重做前", skipped="跳过", complete="完成",
-                 stopped="提前结束", failed="失败")
-    for i, item in enumerate(session.attempts):
-        state = names[item["status"]] + (" · 无效" if item["invalid"] else "")
-        values = [item["execution"], item["trial"], item["attempt"], item.get("target_hz"), state,
-                  item["decision"], f"  [{item['start']}, {item['end']})  "]
-        if session.rating_duration:
-            values.append(item.get("fatigue"))
-        for j, value in enumerate(values):
-            cell = QTableWidgetItem(str(value) if value is not None else "—")
-            cell.setToolTip(cell.text())
-            cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            if j == 4:
-                cell.setForeground(QColor(GREEN if item["valid"] else "#a44b23"))
-            table.setItem(i, j, cell)
-    layout.addWidget(table)
-    footer = QHBoxLayout()
-    footer.addWidget(label("样本区间含起点、不含终点。重新回放时按执行号选择记录。", 13, MUTED))
-    footer.addStretch()
-    footer.addWidget(button("完成", dialog.accept, True))
-    layout.addLayout(footer)
-    dialog.exec()
-    dialog.deleteLater()
