@@ -4,18 +4,22 @@
 
 ## 新版实验底座 · 模拟信号与文件回放
 
-![离线控制台使用内置 S01 样本确认 13.25 Hz](docs/console.png)
+![首页列出方案、本机设备和最近实验](docs/home.png)
 
-已配置独立环境的开发机上，双击 [启动离线闭环.cmd](启动离线闭环.cmd)，选择方案，在“模块参数”中调整算法和反馈，点击“实验前检查”核对配置后即可开始。此入口不连接采集设备或机械臂。
+已配置独立环境的开发机上，双击 [启动离线闭环.cmd](启动离线闭环.cmd) 打开首页，双击一个方案。方案页左侧集中了数据、试次安排、试次流程、算法和反馈的全部设置。点“试跑”检查一个试次，点“开始实验…”按组数和顺序自动跑完全部试次。被试屏幕、机械臂和 Recorder 在首页“设备设置…”配置一次。此入口使用文件回放或模拟信号，默认不向外设发送。
 
-**换电脑运行**　点击“实验方案”右侧的“导出方案目录”，复制整个目录，在目标电脑打开 `experiment.json` 并执行“实验前检查”。模型与素材按模块声明收集，外部原始信号默认不复制。详见[迁移实验方案](SSVEP-Experiment/_internal/ssvep_project/bci/README.md#迁移实验方案)。
+![正式实验的运行页](docs/run.png)
 
-在“编辑方案 → 事件标记”中设置软件 Marker。运行时点击底部“运行监测”查看最近标记、延迟和积压。[离线长记录验证](SSVEP-Experiment/_internal/ssvep_project/bci/README.md#长记录验证) 提供 60 分钟模拟样例。
+- **用代码写方案**　方案是一个 JSON 文件，可用文本编辑器或 AI 直接写，保存后界面自动载入。见[用代码编写方案](SSVEP-Experiment/_internal/ssvep_project/bci/README.md#用代码编写方案)。
+- **运行页**　显示第几组第几个试次、剩余时间、信号和两端记录状态。只有暂停和中止：刺激中暂停即作废，继续时重做本试次。
+- **仿真机械臂**　反馈选“机械臂指令”，设备设置选“仿真机械臂（MuJoCo）”后，判定结果驱动 [`mujoco_arm`](SSVEP-Experiment/_internal/ssvep_project/mujoco_arm/README.md) 中的 Panda 仿真。需另装 `mujoco`。
+- **Recorder 连接检查**　在设备设置中检查 Recorder 是否在转发数据。实时采集尚未接入。
 
-- **模拟信号 · 多通道输出**　用可复现的四通道波形调试算法，查看连续数值和反馈。可在“编辑方案”里调整模拟参数，也可在侧栏切换到内置文件。
-- **SSVEP 被试呈现与评分**　默认使用独立静态窗口，可在“被试屏幕”选屏、全屏或只看操作台。按 Esc 暂停，继续时重做本试次。结束后点“实验记录”复查。
+**换电脑运行**　点击“更多 → 导出方案到其他电脑”，复制整个目录，在目标电脑打开 `experiment.json` 并执行“实验前检查”。模型与素材按模块声明收集，外部原始信号默认不复制。详见[迁移实验方案](SSVEP-Experiment/_internal/ssvep_project/bci/README.md#迁移实验方案)。
 
-**回看历史实验**　点击底部[实验记录](SSVEP-Experiment/_internal/ssvep_project/bci/README.md#回看实验记录)，按被试、方案或日期搜索。选中一次执行，再点预测窗口、标记或反馈，核对对应信号。“载入回放”会把所选执行带回控制台，手动开始后另存新记录。
+在“试次流程 → 事件标记”中设置软件 Marker。运行时点击“更多 → 运行监测”查看最近标记、延迟和积压。[离线长记录验证](SSVEP-Experiment/_internal/ssvep_project/bci/README.md#长记录验证) 提供 60 分钟模拟样例。
+
+**回看历史实验**　点击[实验记录](SSVEP-Experiment/_internal/ssvep_project/bci/README.md#回看实验记录)，按被试、方案或日期搜索。选中一次执行，再点预测窗口、标记或反馈，核对对应信号。“载入回放”会把所选执行带回控制台，手动开始后另存新记录。
 
 首次安装、无界面运行和复查记录见[离线实验说明](SSVEP-Experiment/_internal/ssvep_project/bci/README.md)。另见[架构与模块接入](ARCHITECTURE.md)和[需求与验收场景](REQUIREMENTS.md)。
 

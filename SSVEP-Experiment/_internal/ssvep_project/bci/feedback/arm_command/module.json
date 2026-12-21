@@ -1,0 +1,13 @@
+{
+  "id": "arm_command",
+  "name": "机械臂指令",
+  "version": "1.0.0",
+  "parameters": {
+    "commands": {
+      "type": "str",
+      "label": "结果对应指令",
+      "help": "判定结果=指令，用逗号分隔。仿真机械臂认得 LEFT、RIGHT、HOME",
+      "default": "13.25=LEFT, 12.25=RIGHT, 9.25=HOME"
+    }
+  }
+}

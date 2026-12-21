@@ -1,1 +1,61 @@
-{"id":"ssvep_selection","name":"SSVEP 单次选择","version":"1.1.0","requires_frequencies":true}
+{
+  "id": "ssvep_selection",
+  "name": "SSVEP 单次选择",
+  "version": "1.1.0",
+  "requires_frequencies": true,
+  "parameters": {
+    "cue_s": {
+      "type": "float",
+      "label": "目标提示 / s",
+      "help": "开始闪烁前，蓝框提示目标的时长",
+      "default": 0,
+      "min": 0,
+      "max": 120
+    },
+    "rest_s": {
+      "type": "float",
+      "label": "试次后休息 / s",
+      "default": 0,
+      "min": 0,
+      "max": 120
+    },
+    "rating_s": {
+      "type": "float",
+      "label": "疲劳评分 / s",
+      "help": "被试按 1～5 评分的限时，0 表示不评分",
+      "default": 0,
+      "min": 0,
+      "max": 120
+    },
+    "rating_every": {
+      "type": "int",
+      "label": "每几个试次评分",
+      "help": "0 表示只在最后一个试次后评分",
+      "default": 1,
+      "min": 0,
+      "max": 9999
+    },
+    "columns": {
+      "type": "int",
+      "label": "目标列数",
+      "default": 4,
+      "min": 1,
+      "max": 12
+    },
+    "contrast": {
+      "type": "float",
+      "label": "刺激对比度",
+      "help": "0～1，闪烁时最亮与最暗的差别",
+      "default": 0.6,
+      "min": 0,
+      "max": 1
+    },
+    "phase_step_deg": {
+      "type": "float",
+      "label": "相邻相位差 / °",
+      "default": 0,
+      "min": -360,
+      "max": 360
+    }
+  }
+}

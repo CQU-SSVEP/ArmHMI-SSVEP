@@ -4,11 +4,7 @@ from time import perf_counter
 
 from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
-from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QFormLayout, QHBoxLayout, QWidget,
-)
-
-from .style import INK, MUTED, Switch, button, divider, label
+from PySide6.QtWidgets import QApplication, QWidget
 
 CENTER = Qt.AlignmentFlag.AlignCenter
 BACKGROUND = "#101927"
@@ -25,51 +21,6 @@ def luminance(frequency, contrast, elapsed, phase_deg=0):
 def check_refresh(frequencies, refresh):
     if not frequencies or not isfinite(refresh) or not all(0 < f < refresh / 2 for f in frequencies):
         raise ValueError("请检查目标频率，屏幕刷新率须高于最高刺激频率的两倍")
-
-
-class DisplaySettings(QDialog):
-    def __init__(self, parent, mode, screen, flicker):
-        super().__init__(parent)
-        self.setWindowTitle("被试屏幕")
-        self.setMinimumWidth(412)
-        form = QFormLayout(self)
-        form.setContentsMargins(22, 20, 22, 20)
-        form.setVerticalSpacing(14)
-        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        form.addRow(label("被试屏幕", 21, INK, True))
-        self.screen = QComboBox()
-        for i, item in enumerate(QApplication.screens(), 1):
-            size = item.size()
-            self.screen.addItem(f"{i}   {item.name()}   ·   {size.width()} × {size.height()}   "
-                                f"·   {item.refreshRate():g} Hz", item)
-            if item is screen:
-                self.screen.setCurrentIndex(i - 1)
-        self.mode = QComboBox()
-        self.mode.addItem("窗口", "window")
-        self.mode.addItem("全屏", "fullscreen")
-        self.mode.addItem("仅操作台", "off")
-        self.mode.setCurrentIndex(self.mode.findData(mode))
-        self.flicker = Switch("仅下次实验开启 SSVEP 闪烁")
-        self.flicker.setChecked(flicker)
-        self.mode.currentIndexChanged.connect(self.update_mode)
-        self.update_mode()
-        form.addRow("显示器", self.screen)
-        form.addRow("显示方式", self.mode)
-        form.addRow(divider())
-        form.addRow(self.flicker)
-        form.addRow(label("默认静态预览。开启闪烁前请确认现场已准备好。\n按 Esc 暂停并退出被试画面。设置仅在本机生效。", 13, MUTED))
-        footer = QHBoxLayout()
-        footer.addStretch()
-        footer.addWidget(button("取消", self.reject))
-        footer.addWidget(button("应用设置", self.accept, True))
-        form.addRow(footer)
-
-    def update_mode(self):
-        enabled = self.mode.currentData() != "off"
-        self.screen.setEnabled(enabled)
-        self.flicker.setEnabled(enabled)
-        if not enabled:
-            self.flicker.setChecked(False)
 
 
 class Participant(QWidget):

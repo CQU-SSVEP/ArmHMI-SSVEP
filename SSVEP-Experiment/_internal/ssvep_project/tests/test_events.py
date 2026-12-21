@@ -231,7 +231,7 @@ class EventTests(unittest.TestCase):
         self.assertEqual(s.summary["feedback"], 279)
         self.assertEqual(len(s.windows), HISTORY_LIMIT)
         self.assertEqual(len(s.feedback_events), HISTORY_LIMIT)
-        self.assertEqual(len(s.trace), 2560)
+        self.assertEqual(s.trace.shape, (2560, 4))
         self.assertEqual(len(events(s, "prediction")), 279)
         self.assertEqual(len(events(s, "feedback")), 279)
         self.plan["source"] = dict(file=str(s.directory / "session.h5"), trial=1)
@@ -243,4 +243,4 @@ class EventTests(unittest.TestCase):
         self.assertEqual(replay.source_marker_count, 279)
         with h5py.File(replay.directory / "session.h5") as f:
             np.testing.assert_array_equal(f["raw_signal"][:], s.source.read(0, 70*256))
-            np.testing.assert_array_equal(f["raw_signal"][-2560:, 0], replay.trace)
+            np.testing.assert_array_equal(f["raw_signal"][-2560:], replay.trace)

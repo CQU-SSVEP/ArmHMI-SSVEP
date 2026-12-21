@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
 
 from .plans import SAMPLES
 from .portable import export_plan, files
-from .style import INK, MUTED, Switch, button, label
+from .style import Check, INK, MUTED, button, label
 
 
 def locate_files(plan, registry, parent):
@@ -34,13 +34,15 @@ class ExportDialog(QDialog):
         super().__init__(parent)
         self.plan = plan
         self.registry = parent.registry
-        self.setWindowTitle("导出方案目录")
+        self.setWindowTitle("导出方案到其他电脑")
         self.setMinimumWidth(510)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 22, 24, 20)
         layout.setSpacing(14)
-        layout.addWidget(label("导出方案目录", 21, INK, True))
-        layout.addWidget(label("在另一台电脑打开目录中的 experiment.json，即可检查方案。", 13, MUTED))
+        layout.addWidget(label("导出方案到其他电脑", 16, INK, True))
+        steps = label("把导出的目录复制到另一台电脑，再用“更多 → 打开方案”选择其中的 experiment.json。", 13, MUTED)
+        steps.setWordWrap(True)
+        layout.addWidget(steps)
         panel = QFrame()
         panel.setObjectName("panel")
         form = QFormLayout(panel)
@@ -65,7 +67,7 @@ class ExportDialog(QDialog):
         summary = label(f"方案配置   ·   版本信息   ·   {len(resources)} 个模型或素材文件", 14, INK, True)
         summary.setToolTip("\n".join(sorted(str(path) for _, path in resources)))
         layout.addWidget(summary)
-        self.include = Switch(f"一同复制外部信号文件（{len(external)} 个）")
+        self.include = Check(f"一同复制外部信号文件（{len(external)} 个）")
         self.include.setToolTip("\n".join(sorted(map(str, external))))
         layout.addWidget(self.include)
         if external:

@@ -1,20 +1,18 @@
-"""Offline plan editor. The dialog edits a copy until Apply is clicked."""
+"""Dialogs for the plan's lists: trials, preparation steps and simulated signals. Each edits a copy."""
 from copy import deepcopy
 from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
-    QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMessageBox,
+    QHBoxLayout, QLabel, QLineEdit, QListWidget, QMessageBox,
     QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
 from .components import NAMES, validate_presentation
 from .modules import Registry
-from .markers import marker_table
-from .event_ui import MarkerEditor
 from .devices.sources import source_kind
-from .plans import SAMPLES, SIMULATED_PLAN, read_plan, set_sources, sources, uses_confirmation, validate
+from .plans import SAMPLES, SIMULATED_PLAN, read_plan, set_sources, sources, validate
 from .style import INK, MUTED, button, divider, label
 
 
@@ -24,6 +22,15 @@ def decimal(low, high, value, step=.1):
     field.setDecimals(3)
     field.setSingleStep(step)
     field.setValue(value)
+    field.lineEdit().setTextMargins(4, 0, 0, 0)
+    return field
+
+
+def whole(low, high, value):
+    field = QSpinBox()
+    field.setRange(low, high)
+    field.setValue(value)
+    field.lineEdit().setTextMargins(4, 0, 0, 0)
     return field
 
 
@@ -42,11 +49,8 @@ class SimulationEditor(QDialog):
         self.fields = {}
         for key, name, low, high in (("channels", "通道数", 1, 128), ("rate", "采样率 / Hz", 32, 10000),
                                      ("seed", "随机种子", 0, 2**31 - 1)):
-            field = QSpinBox()
-            field.setRange(low, high)
-            field.setValue(item[key])
-            form.addRow(name, field)
-            self.fields[key] = field
+            self.fields[key] = whole(low, high, item[key])
+            form.addRow(name, self.fields[key])
         self.fields["duration_s"] = decimal(.001, 3600, item["duration_s"], .5)
         form.addRow("时长 / s", self.fields["duration_s"])
         form.addRow(label("相同参数和试次编号可复现相同波形。", 13, MUTED))
@@ -54,19 +58,19 @@ class SimulationEditor(QDialog):
 
 
 class ComponentEditor(QDialog):
-    """A small ordered list plus fixed cue, selection, rating and rest slots."""
+    """The ordered steps shown before each trial's target cue. Timing and stimulus fields are on the plan page."""
     def __init__(self, config, parent=None):
         super().__init__(parent)
         self.config = deepcopy(config)
-        self.setWindowTitle("组件与刺激")
-        self.resize(744, 586)
+        self.setWindowTitle("准备步骤")
+        self.resize(640, 420)
         main = QVBoxLayout(self)
         main.setContentsMargins(24, 20, 24, 20)
         main.setSpacing(12)
-        main.addWidget(label("组件与刺激", 21, INK, True))
-        main.addWidget(label("准备组件    →    目标提示    →    刺激与反馈    →    疲劳评分    →    休息", 13, MUTED))
+        main.addWidget(label("准备步骤", 16, INK, True))
+        main.addWidget(label("每个试次开始时依次显示，结束后进入目标提示和刺激。", 13, MUTED))
         self.table = QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(["准备组件", "时长 / s", "内容"])
+        self.table.setHorizontalHeaderLabels(["步骤", "时长 / s", "内容"])
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.verticalHeader().setDefaultSectionSize(44)
         self.table.setColumnWidth(0, 112)
@@ -87,43 +91,10 @@ class ComponentEditor(QDialog):
         tools.addWidget(button("删除", lambda: self.table.removeRow(self.table.currentRow())))
         main.addLayout(tools)
         main.addWidget(divider())
-        self.rating = decimal(0, 120, config.get("rating_s", 0), 1)
-        self.rating.setSpecialValueText("关闭")
-        self.columns = QSpinBox()
-        self.columns.setRange(1, 12)
-        self.columns.setValue(config.get("columns", 4))
-        self.contrast = decimal(0, 1, config.get("contrast", .6), .05)
-        self.every = QSpinBox()
-        self.every.setRange(0, 9999)
-        self.every.setSpecialValueText("仅末次")
-        self.every.setValue(config.get("rating_every", 1))
-        self.phase_step = decimal(-360, 360, config.get("phase_step_deg", 0), 45)
-        self.phase_step.setSuffix("°")
-        fields = QHBoxLayout()
-        fields.setSpacing(24)
-        for title, items in (
-            ("疲劳评分", [("作答限时 / s", self.rating), ("间隔试次", self.every)]),
-            ("刺激设置", [("目标列数", self.columns), ("对比度", self.contrast), ("相邻相位差", self.phase_step)]),
-        ):
-            group = QFormLayout()
-            group.setHorizontalSpacing(16)
-            group.setVerticalSpacing(8)
-            group.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-            group.addRow(label(title, 15, INK, True))
-            for key, field in items:
-                group.addRow(key, field)
-            if title == "疲劳评分":
-                hint = label("限时为 0 时关闭。按 1–5 评分，超时记为未回答。启用后末次也会评分。", 12, MUTED)
-                hint.setWordWrap(True)
-                group.addRow(hint)
-            fields.addLayout(group, 1)
-        main.addLayout(fields)
-        main.addWidget(divider())
         footer = QHBoxLayout()
-        footer.addWidget(label("闪烁需在被试屏幕设置中单独开启。", 13, MUTED))
         footer.addStretch()
         footer.addWidget(button("取消", self.reject))
-        footer.addWidget(button("应用设置", self.apply, True))
+        footer.addWidget(button("应用", self.apply, True))
         main.addLayout(footer)
 
     def insert(self, item, row=None):
@@ -158,175 +129,78 @@ class ComponentEditor(QDialog):
             self.insert(item, row + offset)
 
     def apply(self):
-        config = dict(self.config, before=[self.read_row(i) for i in range(self.table.rowCount())],
-                      rating_s=self.rating.value(), columns=self.columns.value(),
-                      contrast=self.contrast.value(), rating_every=self.every.value(),
-                      phase_step_deg=self.phase_step.value())
+        config = dict(self.config, before=[self.read_row(i) for i in range(self.table.rowCount())])
+        if not config["before"]:
+            config.pop("before")
         try:
             validate_presentation(config)
         except ValueError as exc:
-            QMessageBox.warning(self, "请检查组件", str(exc))
+            QMessageBox.warning(self, "请检查准备步骤", str(exc))
             return
         self.config = config
         self.accept()
 
 
 class PlanEditor(QDialog):
+    """The trial list of one block. Blocks, order and every other setting stay on the plan page."""
     def __init__(self, plan, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("实验方案")
-        self.resize(924, 590)
+        self.setWindowTitle("试次列表")
+        self.resize(640, 520)
         self.plan = deepcopy(plan)
         self.items = deepcopy(sources(plan))
+        self.registry = getattr(parent, "registry", None) or Registry()
         main = QVBoxLayout(self)
         main.setContentsMargins(24, 20, 24, 20)
-        main.setSpacing(15)
-        self.name = QLineEdit(plan["name"])
-        row = QHBoxLayout()
-        row.addWidget(label("实验方案", 21, INK, True))
-        row.addSpacing(18)
-        row.addWidget(label("名称", 13, MUTED))
-        row.addWidget(self.name, 1)
-        main.addLayout(row)
-        cols = QHBoxLayout()
-        cols.setSpacing(16)
-        main.addLayout(cols, 1)
-        a, b = QFrame(), QFrame()
-        for frame, stretch in ((a, 5), (b, 3)):
-            frame.setObjectName("panel")
-            cols.addWidget(frame, stretch)
-        left = QVBoxLayout(a)
-        left.setContentsMargins(15, 14, 15, 15)
-        left.setSpacing(10)
+        main.setSpacing(10)
         self.count = label("", 16, INK, True)
-        left.addWidget(self.count)
+        main.addWidget(self.count)
+        main.addWidget(label("每组按这个列表进行。组数和是否打乱顺序在方案页“试次安排”中设置。", 13, MUTED))
         self.listing = QListWidget()
-        left.addWidget(self.listing, 1)
+        main.addWidget(self.listing, 1)
         tools = QHBoxLayout()
         tools.addWidget(button("上移", lambda: self.move(-1)))
         tools.addWidget(button("下移", lambda: self.move(1)))
         tools.addWidget(button("复制", self.duplicate))
         tools.addWidget(button("移除", self.remove))
-        left.addLayout(tools)
-        left.addWidget(divider())
-        left.addWidget(label("数据源", 14, INK, True))
+        tools.addStretch()
+        main.addLayout(tools)
+        main.addWidget(divider())
+        main.addWidget(label("数据源", 14, INK, True))
         self.file = QComboBox()
         self.file.setMinimumWidth(155)
         self.file.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         for path in sorted(SAMPLES.glob("target_*.mat")):
             self.add_path(path)
-        self.source_index = QSpinBox()
-        self.source_index.setRange(1, max(9999, max(item["trial"] for item in self.items)))
+        self.source_index = whole(1, max(9999, max(item["trial"] for item in self.items)), 1)
         source = QHBoxLayout()
         source.addWidget(self.file, 1)
         source.addWidget(button("浏览", self.browse))
         source.addWidget(QLabel("试次"))
         source.addWidget(self.source_index)
-        left.addLayout(source)
+        main.addLayout(source)
         add = QHBoxLayout()
         self.simulate_button = button("模拟信号…", self.simulate)
         add.addWidget(self.simulate_button)
         add.addStretch()
         add.addWidget(button("替换所选", self.replace))
         add.addWidget(button("添加试次", self.append, symbol="plus"))
-        left.addLayout(add)
-        self.listing.currentRowChanged.connect(self.select)
-        self.refresh(0)
-
-        options = QFormLayout(b)
-        options.setContentsMargins(16, 14, 16, 12)
-        options.setVerticalSpacing(8)
-        options.setHorizontalSpacing(16)
-        options.addRow(label("运行参数", 16, INK, True))
-        options.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        cfg = (plan["paradigm"] or {}).get("config", {})
-        self.config = deepcopy(cfg)
-        self.registry = getattr(parent, "registry", None) or Registry()
-        # Keep the v0.4 shortcut only for modules without a parameter declaration.
-        key = (plan["algorithm"] or {}).get("id")
-        declared = self.registry.entries.get(("algorithms", key), {}).get("parameters", {})
-        self.confirmation = uses_confirmation(plan["algorithm"]) and not declared
-        alg = plan["algorithm"].get("config", {}) if self.confirmation else {}
-        self.active_id = (plan["paradigm"] or {}).get("id")
-        self.configs = {key: deepcopy(config)
-                        for (kind, key), config in getattr(parent, "module_edits", {}).items()
-                        if kind == "paradigms"}
-        self.marker_tables = {self.active_id: deepcopy(plan["markers"])} if "markers" in plan else {}
-        self.mode = QComboBox()
-        for (kind, key), spec in self.registry.entries.items():
-            if kind == "paradigms":
-                self.mode.addItem(spec["name"], key)
-        self.mode.addItem("连续解码（单段）", None)
-        self.mode.setCurrentIndex(self.mode.findData(self.active_id))
-        self.cue = decimal(0, 120, cfg.get("cue_s", 0), .5)
-        self.rest = decimal(0, 120, cfg.get("rest_s", 0), .5)
-        self.width = decimal(.1, 120, plan["window_s"])
-        self.step = decimal(.001, 120, plan["step_s"], .05)
-        self.threshold = decimal(0, 1, alg.get("threshold", .4), .05)
-        self.repeats = QSpinBox()
-        self.repeats.setRange(1, 999)
-        self.repeats.setValue(alg.get("confirmations", 3))
-        self.threshold.setEnabled(self.confirmation)
-        self.repeats.setEnabled(self.confirmation)
-        for name, field in [("运行方式", self.mode), ("提示 / s", self.cue), ("休息 / s", self.rest),
-                            ("窗长 / s", self.width), ("步长 / s", self.step)]:
-            options.addRow(name, field)
-        if self.confirmation:
-            options.addRow("得分阈值", self.threshold)
-            options.addRow("确认窗数", self.repeats)
-        self.components = button("组件与刺激…", self.edit_components)
-        self.components.setObjectName("panelAction")
-        options.addRow(self.components)
-        self.marker_button = button("事件标记…", self.edit_markers)
-        self.marker_button.setObjectName("panelAction")
-        options.addRow(self.marker_button)
-        self.mode.currentIndexChanged.connect(self.enable_timing)
-        self.enable_timing()
+        main.addLayout(add)
+        algorithm = (plan["algorithm"] or {}).get("id")
+        paradigm = (plan["paradigm"] or {}).get("id")
+        needs_grid = (self.registry.requires_frequencies("algorithms", algorithm) or
+                      self.registry.requires_frequencies("paradigms", paradigm))
+        self.simulate_button.setEnabled(not needs_grid)
+        self.simulate_button.setToolTip("模拟信号不含候选频率，可直接在首页选择模拟方案。" if needs_grid
+                                        else "配置模拟信号")
+        main.addWidget(divider())
         footer = QHBoxLayout()
-        footer.addWidget(label("应用后可在侧栏选择算法与反馈，在“模块参数”中调整配置。", 13, MUTED))
         footer.addStretch()
         footer.addWidget(button("取消", self.reject))
-        footer.addWidget(button("应用方案", self.apply, True))
+        footer.addWidget(button("应用", self.apply, True))
         main.addLayout(footer)
-
-    def edit_markers(self):
-        key = self.active_id
-        defaults = marker_table(dict(paradigm={"id": key}), self.registry)
-        editor = MarkerEditor(self.marker_tables.get(key, defaults), self)
-        if editor.exec():
-            self.marker_tables[key] = editor.markers
-        editor.deleteLater()
-
-    def edit_components(self):
-        editor = ComponentEditor(self.config, self)
-        if editor.exec():
-            self.config = editor.config
-        editor.deleteLater()
-
-    def enable_timing(self):
-        key = self.mode.currentData()
-        if key != self.active_id:
-            self.configs[self.active_id] = self.timing()
-            self.active_id = key
-            self.config = self.configs.get(key, {})
-            self.cue.setValue(self.config.get("cue_s", 0))
-            self.rest.setValue(self.config.get("rest_s", 0))
-        algorithm = (self.plan["algorithm"] or {}).get("id")
-        needs_grid = (self.registry.requires_frequencies("algorithms", algorithm) or
-                      self.registry.requires_frequencies("paradigms", key))
-        self.simulate_button.setEnabled(not needs_grid)
-        hint = "模拟信号不含候选频率，可直接在主界面选择模拟方案。"
-        self.simulate_button.setToolTip(hint if needs_grid else "配置模拟信号")
-        self.components.setEnabled(bool(self.mode.currentData()))
-        self.cue.setEnabled(bool(self.mode.currentData()))
-        self.rest.setEnabled(bool(self.mode.currentData()))
-
-    def timing(self):
-        config = self.config.copy()
-        for key, field in (("cue_s", self.cue), ("rest_s", self.rest)):
-            if field.value() or key in config:
-                config[key] = field.value()
-        return config
+        self.listing.currentRowChanged.connect(self.select)
+        self.refresh(0)
 
     def add_path(self, path):
         path = path.resolve()
@@ -359,7 +233,7 @@ class PlanEditor(QDialog):
             self.add_path(Path(path))
 
     def refresh(self, row):
-        self.count.setText(f"试次顺序  ·  {len(self.items)} 项")
+        self.count.setText(f"试次列表  ·  {len(self.items)} 项")
         self.listing.clear()
         for number, item in enumerate(self.items, 1):
             self.listing.addItem(f"{number:02d}      {source_name(item)}     ·     试次 {item['trial']}")
@@ -417,19 +291,10 @@ class PlanEditor(QDialog):
     def apply(self):
         p = deepcopy(self.plan)
         set_sources(p, self.items)
-        p.update(name=self.name.text().strip(), window_s=self.width.value(), step_s=self.step.value())
-        p["paradigm"] = dict(id=self.active_id, config=self.timing()) if self.active_id else None
-        if self.active_id in self.marker_tables:
-            p["markers"] = self.marker_tables[self.active_id]
-        else:
-            p.pop("markers", None)
-        if self.confirmation:
-            p["algorithm"].setdefault("config", {}).update(
-                threshold=self.threshold.value(), confirmations=self.repeats.value())
         try:
             validate(p, self.registry)
         except ValueError as exc:
-            QMessageBox.warning(self, "请检查方案", str(exc))
+            QMessageBox.warning(self, "请检查试次列表", str(exc))
             return
         self.plan = p
         self.accept()
