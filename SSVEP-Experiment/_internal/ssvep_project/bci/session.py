@@ -123,7 +123,9 @@ class Session(RunSetup):
     """Trial, attempt and source trial numbers are one-based. Sample ranges are [start, end)."""
 
     def __init__(self, plan, output, registry=None, subject="", *, clock_mode="manual", seed=None, devices=None,
-                 purpose="experiment"):
+                 purpose="experiment", dispatch=None):
+        """dispatch(payload) is the platform's device output. It returns (status, data) to record, or None."""
+        self.dispatch = dispatch
         self.summary = None
         self.attempts = []
         self.retired = []
@@ -482,13 +484,14 @@ class Session(RunSetup):
             self.feedback_events.append(event)
             del self.feedback_events[:-HISTORY_LIMIT]
             events.append(event)
+            if self.dispatch is not None:
+                # Act on the preview now, while the trial that produced it is still current. Later in this
+                # step the signal may end and the run move to the next trial or finish.
+                sent = self.dispatch(payload)
+                if sent is not None:
+                    status, data = sent
+                    events.append(self._event("output", module=name, status=status, **data))
         return events
-
-    def note_output(self, module, status, **data):
-        """Record what the platform did with a feedback preview, for example a simulated arm move."""
-        if self.done:
-            return None
-        return self._event("output", module=module, status=status, **data)
 
     def rate_fatigue(self, value):
         if self.phase != "rating" or self.rating is not None:

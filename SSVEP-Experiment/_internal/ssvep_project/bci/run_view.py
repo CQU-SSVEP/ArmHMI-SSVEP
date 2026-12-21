@@ -24,6 +24,7 @@ def clock(seconds):
 class RunView(QWidget):
     def __init__(self):
         super().__init__()
+        self.session = None
         self.shown_attempts = 0
         column = QVBoxLayout(self)
         column.setContentsMargins(6, 6, 6, 6)

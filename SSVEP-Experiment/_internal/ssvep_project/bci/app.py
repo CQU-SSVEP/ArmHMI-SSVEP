@@ -1420,7 +1420,8 @@ class Console(QMainWindow):
                 self.arm.prepare()
             s = self.session = Session(plan, self.output, self.registry, subject,
                                        clock_mode="fast" if self.fast else "realtime",
-                                       devices=devices, purpose=mode)
+                                       devices=devices, purpose=mode,
+                                       dispatch=self.dispatch if self.sending_arm else None)
             for name, item in s.markers.items():
                 if name not in AUTOMATIC:
                     self.marker_menu.addAction(f"{item['code']}  ·  {item['label']}",
@@ -1567,6 +1568,8 @@ class Console(QMainWindow):
                     self.show_prediction(event)
                 if event["event"] == "feedback":
                     self.apply_feedback(event["payload"])
+                if event["event"] == "output":
+                    self.show_output(event)
             if s.execution != execution:
                 self.start_attempt()
                 return
@@ -1646,7 +1649,9 @@ class Console(QMainWindow):
             self.result_info.setToolTip(payload["text"])
             return
         if kind == "arm":
-            self.send_arm(payload)
+            if not self.sending_arm:
+                command = payload["command"]
+                self.result_info.setText(f"机械臂指令 {command}（未发送）" if command else "此结果没有对应的机械臂指令")
             return
         if kind == "highlight":
             self.targets.selected = payload["frequency"]
@@ -1655,15 +1660,16 @@ class Console(QMainWindow):
             self.play_sound(payload)
         self.result_info.setText("、".join(c.text() for c in self.checks if c.isChecked() and not c.isHidden()))
 
-    def send_arm(self, payload):
-        """Only the platform moves the arm, and only when the device settings allow it."""
-        command = payload["command"]
-        if not self.sending_arm:
-            text = f"机械臂指令 {command}（未发送）" if command else "此结果没有对应的机械臂指令"
-            self.result_info.setText(text)
-            return
-        status, detail = self.arm.send(command)
-        self.session.note_output(ARM_MODULE, status, command=command, detail=detail)
+    def dispatch(self, payload):
+        """The session calls this as soon as a preview is made, so the record keeps the move with its trial.
+        Only the platform moves the arm, and only when the device settings allow it."""
+        if payload["kind"] != "arm":
+            return None
+        status, detail = self.arm.send(payload["command"])
+        return status, dict(command=payload["command"], detail=detail)
+
+    def show_output(self, event):
+        command, status, detail = event["command"], event["status"], event["detail"]
         text = {"sent": f"机械臂 {command} · {detail}", "no_command": "此结果没有对应的机械臂指令"}.get(
             status, f"机械臂指令 {command} 未执行：{detail}")
         self.result_info.setText(text)
@@ -1704,7 +1710,10 @@ class Console(QMainWindow):
                               self.participant.report(self.local["display"]["mode"], self.headless))
             except OSError as exc:
                 error = error or exc
-        experiment = self.mode == "experiment" and s is not None
+        # A run that failed before the run page took it over reports on the plan page only.
+        experiment = self.mode == "experiment" and s is not None and self.run_view.session is s
+        if self.mode == "experiment" and not experiment and self.page == "run":
+            self.show_page("plan")  # the run page still shows the previous run
         self.run_over = experiment
         self.controls(False)
         if self.monitor is not None:

@@ -28,7 +28,7 @@ from bci.devices.recorder import RecorderCheck
 from bci.home import NewPlanDialog
 from bci.local import DEFAULTS, read_local, remember_plan, save_local
 from bci.plans import (BUILTIN_PLANS, DEMO_PLAN, SCHEDULE, expand, read_plan, save_plan, schedule, set_schedule,
-                       validate, write_json)
+                       set_sources, sources, validate, write_json)
 from bci.session import Session
 
 
@@ -299,6 +299,44 @@ class ArmTest(QtCase):
         self.assertEqual([(e["module"], e["status"], e["command"]) for e in output], [("arm_command", "sent", "LEFT")])
         snapshot = json.loads((ui.session.directory / "snapshot.json").read_text(encoding="utf-8"))
         self.assertEqual((snapshot["external_output"], snapshot["devices"]), (True, {"arm": "simulation"}))
+
+    def test_a_move_decided_on_the_last_window_stays_with_its_trial(self):
+        # A step of 282 samples puts the confirming third window at the very end of each trial, so the
+        # step that decides also ends the trial, and on the second trial ends the run.
+        item = sources(self.plan)[0]
+        set_sources(self.plan, [item, dict(item)])
+        self.plan["step_s"] = 282 / 256
+        arm = ArmOutput("simulation", factory=FakeArm)
+        ui = self.console(arm)
+        s = Session(self.plan, self.root, devices={"arm": "simulation"}, dispatch=ui.dispatch)
+        while not s.done:
+            if s.pending:
+                s.pending.result(timeout=10)
+            s.advance(s.next_tick())
+        rows = events(s.directory)
+        ends = [(e["execution"], e["window_end"]) for e in rows if e["event"] == "feedback"]
+        self.assertEqual(ends, [(1, s.trials[0].sample_count), (2, s.trials[1].sample_count)])
+        output = [(e["execution"], e["command"], e["status"]) for e in rows if e["event"] == "output"]
+        self.assertEqual(output, [(1, "LEFT", "sent"), (2, "LEFT", "sent")])
+        self.assertEqual(arm.receiver.moves, ["LEFT", "LEFT"])
+        kinds = [e["event"] for e in rows if e["event"] in ("output", "trial_end")]
+        self.assertEqual(kinds, ["output", "trial_end"] * 2)
+
+    def test_a_run_that_fails_to_start_returns_to_the_plan_page(self):
+        ui = self.console(ArmOutput("off", factory=FakeArm))
+        broken = patch.object(Console, "setup_display", side_effect=ValueError("屏幕刷新率须高于最高刺激频率的两倍"))
+        with broken:
+            ui.start_experiment()  # the first run of a console, before the run page has shown any
+        self.assertEqual((ui.session.summary["status"], ui.page, ui.state.text()), ("failed", "plan", "运行失败"))
+        self.assertIn("刷新率", ui.path.text())
+        ui.start_experiment()
+        self.complete(ui)
+        finished = ui.session
+        self.assertEqual(ui.page, "run")
+        with broken:
+            ui.start_experiment()
+        self.assertEqual((ui.session.summary["status"], ui.page), ("failed", "plan"))
+        self.assertIs(ui.run_view.session, finished)  # the run page keeps the run it showed
 
     def test_pause_and_abort_stop_the_arm_where_it_is(self):
         arm = ArmOutput("simulation", factory=FakeArm)
