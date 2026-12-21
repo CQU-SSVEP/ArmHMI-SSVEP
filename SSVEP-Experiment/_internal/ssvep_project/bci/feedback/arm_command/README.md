@@ -6,4 +6,4 @@
 
 每次判定都会在 `events.jsonl` 中留下一条 `feedback`（指令预览）。开启输出时，平台另记一条 `output`，写明是否已发给仿真机械臂。
 
-从源码目录运行 `python -m bci --headless --fast --plan bci/feedback/arm_command/example.json`。S01 文件第 3 窗确认 13.25 Hz，应生成 1 条指令为 `LEFT` 的反馈。离屏运行不发送指令。仿真需要额外安装 `mujoco`。
+从源码目录运行 `python -m bci --headless --fast --plan bci/feedback/arm_command/example.json`。S01 文件第 3 窗确认 13.25 Hz，应生成 1 条指令为 `LEFT` 的反馈。离屏运行不发送指令。仿真需要额外安装 `mujoco`，见[安装仿真机械臂](../../README.md#安装仿真机械臂)。

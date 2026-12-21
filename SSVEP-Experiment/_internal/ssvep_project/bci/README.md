@@ -192,9 +192,26 @@ save_plan(plan, "bci_runs/plans/三目标 · 两组随机.json")
 | 机械臂 | 判定结果对应的指令发往哪里。“不发送”只记录指令。“仿真机械臂（MuJoCo）”把指令交给 `mujoco_arm` 中的 Panda 仿真。当前环境没有安装 `mujoco` 时，此项不可选。真机械臂尚未接入此入口 |
 | Recorder | 博瑞康 Recorder 实时转发的地址、端口、通道数和采样率。**检查是否在发送数据** 连接 3 秒，报告收到的帧数、触发数和实测采样率 |
 
-**机械臂**。在方案的反馈中加入 **机械臂指令**，在“结果对应指令”写明哪个结果对应哪个指令，见[模块说明](feedback/arm_command/README.md)。选了仿真机械臂时，试跑和正式实验开始前会打开仿真窗口，每次确认的结果对应的指令（`LEFT` 左摆、`RIGHT` 右摆、`HOME` 回到初始位）都交给仿真执行。暂停、中止和结束时机械臂停在当前位置。每次发送都在 `events.jsonl` 记一条 `output`，`status` 为 `sent`、`failed`、`not_sent` 或 `no_command`。发送失败只在运行页告警，实验继续。快照中 `devices` 记录本次实际发往的设备，`external_output` 为 `true`。离屏运行从不发送。
+**机械臂**。仿真需要 `mujoco`，安装方法见下文。在方案的反馈中加入 **机械臂指令**，在“结果对应指令”写明哪个结果对应哪个指令，见[模块说明](feedback/arm_command/README.md)。选了仿真机械臂时，试跑和正式实验开始前会打开仿真窗口，每次确认的结果对应的指令（`LEFT` 左摆、`RIGHT` 右摆、`HOME` 回到初始位）都交给仿真执行。每次发送都在 `events.jsonl` 记一条 `output`，`status` 为 `sent`、`failed`、`not_sent` 或 `no_command`。发送失败只在运行页告警，实验继续。快照中 `devices` 记录本次实际发往的设备，`external_output` 为 `true`。离屏运行从不发送。
+
+暂停和中止时，机械臂停在当前位置；实验正常结束时，最后一个动作会做完。实验中关掉仿真窗口不影响实验，指令照常执行，下次试跑或开始实验时窗口会重新打开。
 
 **Recorder**。当前版本只检查连接，实验数据仍来自文件回放或模拟信号，运行页的 Recorder 一栏显示“未接入”。每帧按 Recorder 的格式解析为通道数个小端 `float32` 加一个 `uint32` 触发值。检查只读取转发数据，不向 Recorder 发送任何内容，尚未在真机上验证。计划在接入实时采集后，运行中一旦断流，实验继续进行并在运行页告警。
+
+### 安装仿真机械臂
+
+`mujoco` 不在基础依赖中。不要装进正式环境，另建一个环境，从源码目录启动。下例在 D 盘建环境。pip 默认把下载缓存放在 C 盘用户目录，所以先把 `PIP_CACHE_DIR` 指向同一块盘；该设置只在当前 PowerShell 窗口有效。
+
+```powershell
+$sim = "D:\envs\bci-mujoco"
+$env:PIP_CACHE_DIR = "D:\envs\pip-cache"
+py -3.12 -m venv $sim
+& "$sim\Scripts\python.exe" -m pip install -r .\SSVEP-Experiment\_internal\ssvep_project\bci\requirements.txt mujoco==4.1.0
+Set-Location .\SSVEP-Experiment\_internal\ssvep_project
+& "$sim\Scripts\python.exe" -m bci
+```
+
+打开后在 **设备设置… → 机械臂** 选“仿真机械臂（MuJoCo）”，再打开含“机械臂指令”的方案，点“试跑”。在这个环境里运行全量测试时，会多跑一项真实物理测试。MuJoCo 4.1.0 下，`LEFT`、`RIGHT`、`HOME` 均在 2.6 秒内到位，关节误差小于 0.5°。关闭程序时终端可能出现一条来自 MuJoCo 窗口线程的 `GLFWError` 警告，不影响记录和退出码。
 
 ## 回看实验记录
 

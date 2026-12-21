@@ -1689,9 +1689,9 @@ class Console(QMainWindow):
     def stop(self, error=None):
         self.timer.stop()
         self.participant.dismiss()
-        if self.sending_arm:
-            self.arm.hold()
         s = self.session
+        if self.sending_arm and (error or not (s and s.done)):
+            self.arm.hold()  # an early stop freezes the arm; a finished run lets its last move complete
         self.stop_sound()
         if s and not s.done:
             try:

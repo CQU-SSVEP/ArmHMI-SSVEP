@@ -1,6 +1,7 @@
 """Blocks, the home page, plan files edited elsewhere, this computer's settings and device outputs.
 
-No MuJoCo, Recorder, network peer or visible window: the arm is a fake object and Recorder a local test socket.
+No Recorder, network peer or visible window: Recorder is a local test socket and the arm a fake object.
+One test drives the real MuJoCo physics without a viewer; it is skipped where mujoco is not installed.
 """
 from contextlib import nullcontext
 import json
@@ -8,6 +9,7 @@ import os
 import sys
 import time
 import types
+import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -21,7 +23,7 @@ from PySide6.QtWidgets import QMessageBox
 from tests.qt_case import QtCase
 
 from bci.app import Console
-from bci.arm import ArmOutput
+from bci.arm import ArmOutput, simulation_ready
 from bci.devices.recorder import RecorderCheck
 from bci.home import NewPlanDialog
 from bci.local import DEFAULTS, read_local, remember_plan, save_local
@@ -246,6 +248,28 @@ class ArmTest(QtCase):
             self.assertFalse(simulation.viewer.is_running())
         sys.modules.pop("mujoco_arm.receiver", None)
 
+    @unittest.skipUnless(simulation_ready(), "需要安装 mujoco")
+    def test_real_mujoco_reaches_each_pose_and_holds(self):
+        from mujoco_arm.receiver import DEFAULT_ACTIONS
+        arm = ArmOutput("simulation")
+        self.addCleanup(arm.close)
+        arm.prepare(show=False)
+        for command in ("LEFT", "RIGHT", "HOME"):
+            self.assertEqual(arm.send(command)[0], "sent")
+            simulation = arm.receiver._simulation
+            for _ in range(30):  # 3 s of physics, without waiting for the clock
+                simulation.advance(.1)
+            target = [float(v) for v in DEFAULT_ACTIONS[command][1].split(",")]
+            reached = np.rad2deg(simulation.controller.joint_angles)
+            self.assertLess(np.abs(reached - target).max(), 1, command)
+        arm.send("LEFT")
+        simulation.advance(.1)
+        arm.hold()
+        held = np.rad2deg(simulation.controller.joint_angles)
+        for _ in range(10):
+            simulation.advance(.1)
+        self.assertLess(np.abs(np.rad2deg(simulation.controller.joint_angles) - held).max(), 1)
+
     def console(self, arm):
         ui = Console(self.plan, self.root, headless=True, fast=True)
         self.addCleanup(ui.close)
@@ -269,12 +293,28 @@ class ArmTest(QtCase):
         ui.button.click()
         self.complete(ui)
         self.assertEqual(arm.receiver.moves, ["LEFT"])
-        self.assertGreaterEqual(arm.receiver.held, 1)
+        self.assertEqual(arm.receiver.held, 0)  # the last move is allowed to finish
         self.assertIn("左摆", ui.result_info.text())
         output = [e for e in events(ui.session.directory) if e["event"] == "output"]
         self.assertEqual([(e["module"], e["status"], e["command"]) for e in output], [("arm_command", "sent", "LEFT")])
         snapshot = json.loads((ui.session.directory / "snapshot.json").read_text(encoding="utf-8"))
         self.assertEqual((snapshot["external_output"], snapshot["devices"]), (True, {"arm": "simulation"}))
+
+    def test_pause_and_abort_stop_the_arm_where_it_is(self):
+        arm = ArmOutput("simulation", factory=FakeArm)
+        ui = self.console(arm)
+        ui.start_experiment()
+        for _ in range(300):
+            if arm.receiver.moves:
+                break
+            if ui.session.pending:
+                ui.session.pending.result(timeout=10)
+            ui.tick()
+        self.assertEqual((arm.receiver.moves, arm.receiver.held), (["LEFT"], 0))
+        ui.operate("pause")
+        self.assertEqual(arm.receiver.held, 1)
+        ui.abort()
+        self.assertEqual((ui.session.summary["status"], arm.receiver.held), ("stopped", 2))
 
     def test_a_failing_arm_never_stops_the_experiment(self):
         arm = ArmOutput("simulation", factory=lambda: FakeArm(broken=True))
