@@ -1,4 +1,5 @@
-"""Launch the local demo. No Recorder, serial, UDP or physical feedback device."""
+"""Launch the console. Replay and simulated signals only; arm commands go to the MuJoCo simulation
+when the device settings allow it, never in headless runs."""
 import argparse
 import json
 import sys
@@ -20,7 +21,7 @@ def main():
     parser.add_argument("--export-plan", type=Path, help="导出到新目录，不运行实验")
     parser.add_argument("--include-signals", action="store_true", help="导出时复制外部回放信号")
     parser.add_argument("--check", action="store_true", help="仅检查信号与模块初始化，不回放或创建记录")
-    parser.add_argument("--headless", action="store_true", help="离屏运行一次，仅生成声音文件")
+    parser.add_argument("--headless", action="store_true", help="离屏运行整份方案一次，不打开仿真或外设")
     parser.add_argument("--fast", action="store_true", help="加速回放，仅用于离屏验证")
     args = parser.parse_args()
     if args.include_signals and not args.export_plan:
@@ -83,14 +84,17 @@ def main():
         for file in ("msyh.ttc", "msyhbd.ttc", "segoeui.ttf", "seguisb.ttf"):
             QFontDatabase.addApplicationFont(str(fonts / file))
     path = None if args.file or args.trial or args.algorithm else path.resolve()
-    window = Console(plan, args.output.resolve(), args.headless, args.fast, path)
+    # Without a plan argument the window opens on Home with the default plan ready.
+    chosen = args.plan or args.simulate or args.file or args.trial or args.algorithm
+    window = Console(plan, args.output.resolve(), args.headless, args.fast, path,
+                     page="plan" if chosen or args.headless else "home")
     # Release both independent windows while Qt still owns its screen and fonts.
     app.aboutToQuit.connect(window.participant.deleteLater)
     app.aboutToQuit.connect(window.deleteLater)
     window.show()
     if args.headless:
         def run():
-            window.toggle()
+            window.run_headless()
             if args.fast:
                 # Offscreen batch runs need only the saved previews. Drive the same
                 # sample clock without repainting the console between every two ticks.

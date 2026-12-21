@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, QUrl
+from PySide6.QtCore import QPointF, Qt, QUrl
 from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPainterPath
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QLineEdit, QMessageBox,
@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 
 from .event_ui import table
 from .storage.history import EventLog, STATUS, read_object, recordings
-from .style import BLUE, CENTER, GREEN, INK, MUTED, PAPER, button, label
+from .style import BLUE, CENTER, GRID, INK, LINE, MUTED, button, label
 from .values import compact
 
 PAGE = 100
@@ -56,7 +56,7 @@ def details(parent, title, data):
     dialog.resize(680, 540)
     layout = QVBoxLayout(dialog)
     layout.setContentsMargins(22, 20, 22, 18)
-    layout.addWidget(label(title, 19, INK, True))
+    layout.addWidget(label(title, 15, INK, True))
     content = QPlainTextEdit()
     content.setReadOnly(True)
     content.setPlainText(json.dumps(data, ensure_ascii=False, indent=2))
@@ -101,9 +101,9 @@ class Plot(QWidget):
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setBrush(QColor(PAPER))
-        p.setPen(Qt.PenStyle.NoPen)
-        p.drawRoundedRect(QRectF(self.rect()), 10, 10)
+        p.fillRect(self.rect(), QColor("white"))
+        p.setPen(QColor(LINE))
+        p.drawRect(self.rect().adjusted(0, 0, -1, -1))
         p.setPen(QColor(MUTED))
         if not len(self.values):
             p.drawText(self.rect(), CENTER, self.empty)
@@ -115,7 +115,7 @@ class Plot(QWidget):
         p.drawText(10, h + 15, f"{low:.6g}")
         p.drawText(75, h + 34, self.first)
         p.drawText(75 + w - p.fontMetrics().horizontalAdvance(self.last), h + 34, self.last)
-        p.setPen(QColor("#dcdfe6"))
+        p.setPen(QColor(GRID))
         for step in (0, .5, 1):
             p.drawLine(75, int(13+h*step), 75+w, int(13+h*step))
         path = QPainterPath()
@@ -129,7 +129,7 @@ class Plot(QWidget):
             p.drawEllipse(path.currentPosition(), 3, 3)
         if self.cursor is not None:
             x = int(75 + w*self.cursor)
-            p.setPen(QColor(GREEN))
+            p.setPen(QColor(INK))
             p.drawLine(x, 8, x, h+18)
 
 
@@ -169,7 +169,7 @@ class History(QDialog):
 
     def build_list(self, layout):
         header = QHBoxLayout()
-        header.addWidget(label("实验记录", 22, INK, True))
+        header.addWidget(label("实验记录", 16, INK, True))
         self.count = label("", 13, MUTED)
         header.addWidget(self.count)
         header.addStretch()
@@ -252,7 +252,7 @@ class History(QDialog):
     def build_review(self, layout):
         header = QHBoxLayout()
         header.addWidget(button("返回列表", lambda: self.pages.setCurrentIndex(0)))
-        self.title = label("", 19, INK, True)
+        self.title = label("", 15, INK, True)
         self.title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         header.addWidget(self.title, 1)
         header.addWidget(button("运行信息", self.show_info))
@@ -486,8 +486,7 @@ class History(QDialog):
             if parent and not parent.discard_ok():
                 return
             if parent:
-                parent.load(draft, dirty=True)
-                parent.subject.clear()
+                parent.load_draft(draft)
             self.draft = draft
             self.accept()
         except ERRORS as exc:

@@ -4,7 +4,9 @@ import json
 import math
 import os
 from pathlib import Path
+import random
 from tempfile import NamedTemporaryFile
+import time
 
 from .components import validate_presentation
 from .devices.sources import source_kind, validate_source
@@ -18,12 +20,52 @@ PRESENTATION_PLAN = DEFAULT_PLAN.with_name("presentation.json")
 SIMULATED_PLAN = ROOT / "algorithms/channel_rms/example.json"
 BUILTIN_PLANS = (DEFAULT_PLAN, DEMO_PLAN, PRESENTATION_PLAN, SIMULATED_PLAN)
 SAMPLES = ROOT.parent / "data/ssvep/Nakanishi2015_S01_by_target"
+SCHEDULE = {"blocks": 1, "shuffle": False, "block_rest_s": 0}
 
 
 def sources(plan):
     if "trials" in plan:
         return plan["trials"]
     return [plan["source"]]
+
+
+def schedule(plan):
+    """Optional repeats of the trial list. A plan without "schedule" runs the list once, in order."""
+    value = plan.get("schedule", {})
+    if not isinstance(value, dict) or value.keys() - SCHEDULE.keys():
+        raise ValueError("试次安排只能包含 blocks、shuffle 和 block_rest_s")
+    result = {**SCHEDULE, **value}
+    if type(result["blocks"]) is not int or not 1 <= result["blocks"] <= 999:
+        raise ValueError("组数应为 1～999 的整数")
+    if not isinstance(result["shuffle"], bool):
+        raise ValueError("组内随机顺序应为 true 或 false")
+    rest = result["block_rest_s"]
+    if type(rest) not in (int, float) or not math.isfinite(rest) or not 0 <= rest <= 3600:
+        raise ValueError("组间休息应为 0～3600 秒")
+    return result
+
+
+def set_schedule(plan, **values):
+    """Write only what differs from running the list once, so older plans stay unchanged."""
+    merged = {**schedule(plan), **values}
+    kept = {key: value for key, value in merged.items() if value != SCHEDULE[key]}
+    if kept:
+        plan["schedule"] = kept
+    else:
+        plan.pop("schedule", None)
+
+
+def expand(plan, seed=None):
+    """Planned trials as (block, index into the trial list). Shuffle each block with one seeded generator."""
+    count, settings = len(sources(plan)), schedule(plan)
+    generator = random.Random(seed)
+    order = []
+    for block in range(1, settings["blocks"] + 1):
+        items = list(range(count))
+        if settings["shuffle"]:
+            generator.shuffle(items)
+        order.extend((block, index) for index in items)
+    return order
 
 
 def set_sources(plan, items):
@@ -79,6 +121,8 @@ def validate(plan, registry=None, *, allow_missing=False):
         raise ValueError("请至少添加一个试次")
     if len(items) > 1 and not plan["paradigm"]:
         raise ValueError("多试次方案需要选择范式")
+    if "schedule" in plan and schedule(plan) != SCHEDULE and not plan["paradigm"]:
+        raise ValueError("分组或随机顺序需要选择范式")
     for idx, item in enumerate(items, 1):
         try:
             validate_source(item, SAMPLES, allow_missing=allow_missing)
@@ -181,6 +225,14 @@ def write_json(saved, path):
     with NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8") as f:
         f.write(text + "\n")
     try:
-        Path(f.name).replace(path)
+        for attempt in range(20):
+            try:
+                Path(f.name).replace(path)
+                break
+            except PermissionError:
+                # Windows refuses the swap while a scanner or an editor briefly holds the old file.
+                if attempt == 19:
+                    raise
+                time.sleep(.05)
     finally:
         Path(f.name).unlink(missing_ok=True)

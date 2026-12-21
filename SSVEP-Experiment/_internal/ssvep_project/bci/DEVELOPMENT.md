@@ -1,6 +1,6 @@
 # 接入自己的实验模块
 
-当前接口以 [modules.py](modules.py) 和 [Session](session.py) 为准。已有组件能完成的实验，优先在[方案编辑器](README.md)配置。需要新行为时，选下面一类模块。
+当前接口以 [modules.py](modules.py) 和 [Session](session.py) 为准。已有组件能完成的实验，优先在[方案页](README.md#编辑与运行方案)配置，或直接[用代码编写方案](README.md#用代码编写方案)。需要新行为时，选下面一类模块。
 
 | 想改变什么 | 目录 | 入口返回值 | 示例 |
 |---|---|---|---|
@@ -44,7 +44,7 @@ Set-Location .\SSVEP-Experiment\_internal\ssvep_project
 & $py -B -m bci.new_module feedback lab_chime --name "确认音练习"
 ```
 
-创建后重启应用。主界面可选算法和反馈，范式在“编辑方案 → 运行方式”。选择“打开”加载模块的 `example.json`，即可带入该示例的专属参数。切换模块时使用新模块自己的配置或默认值。
+创建后重启应用。方案页左侧可选范式、算法和反馈。在首页用“打开其他方案…”加载模块的 `example.json`，即可带入该示例的专属参数。切换模块时使用新模块自己的配置或默认值。
 
 ## 一个目录交付什么
 
@@ -55,7 +55,7 @@ Set-Location .\SSVEP-Experiment\_internal\ssvep_project
 
 ## 声明可配置参数
 
-在 `module.json` 增加可选的 `parameters`。范式、算法和反馈使用相同格式。重启后选中模块，在“模块参数”里即可修改。下面展示带权重的算法可用的字段，按需取用。
+在 `module.json` 增加可选的 `parameters`。范式、算法和反馈使用相同格式。重启后选中模块，参数会直接显示在方案页左侧该模块下方。`label` 会作为输入框的名称，建议不超过 7 个汉字。可选的 `help` 显示为鼠标提示。下面展示带权重的算法可用的字段，按需取用。
 
 ```json
 {
@@ -158,8 +158,9 @@ def after_decision(self, decision):
 | `{"kind":"text","text":"静息"}` | 操作台显示本次反馈摘要 |
 | `{"kind":"highlight","frequency":13.25}` | 高亮对应的候选频率 |
 | `{"kind":"sound","file":"lab_chime.wav"}` | 由界面处理本次目录里的音频，离屏时只写文件 |
+| `{"kind":"arm","command":"LEFT"}` | 由平台按本机“设备设置 → 机械臂”发出或只记录，见[机械臂指令](feedback/arm_command/README.md) |
 
-使用独立文件名，避免多路输出相互覆盖。工厂、范式和反馈都在主线程运行，避免阻塞或直接操纵 Qt、串口、网络与播放器。模块可实现无参 `close()`。复用实例在会话结束后释放，逐次新建的算法在换次时释放，底座始终等该实例的推理结束再关闭。可选依赖在选用模块时加载。离屏运行仍会执行所选模块的 Python 代码。
+使用独立文件名，避免多路输出相互覆盖。工厂、范式和反馈都在主线程运行，避免阻塞或直接操纵 Qt、串口、网络与播放器。设备输出只由平台执行，结果作为 `output` 事件写入记录，模块本身不连接设备。模块可实现无参 `close()`。复用实例在会话结束后释放，逐次新建的算法在换次时释放，底座始终等该实例的推理结束再关闭。可选依赖在选用模块时加载。离屏运行仍会执行所选模块的 Python 代码。
 
 ## 让 AI Agent 接手
 
@@ -170,7 +171,7 @@ def after_decision(self, decision):
 ## 提交前验收
 
 1. 运行本模块测试、样例和以下全量命令。全量测试会发现三类目录里的 `test_replay.py`。对他人 PR 的 AI 检查和执行先取得人的授权。
-2. 核对 `snapshot.json` 中的模块 ID、版本、配置和 `external_output=false`。检查 `events.jsonl` 的输入区间、判定以及各路反馈。用 `summary.json` 和 `session.h5` 核对有效性与原始样本数。记录中的执行编号从 1 开始，窗口区间左闭右开。
+2. 核对 `snapshot.json` 中的模块 ID、版本、配置和 `external_output=false`（离线验证不应出现 `devices`）。检查 `events.jsonl` 的输入区间、判定以及各路反馈。用 `summary.json` 和 `session.h5` 核对有效性与原始样本数。记录中的执行编号从 1 开始，窗口区间左闭右开。
 3. 内置 FBSCCA 基线应在 `[38,550)`、`[102,614)`、`[166,678)` 三窗后确认 13.25 Hz，同一决策产生高亮和确认音两个预览。涉及状态的改动另测暂停、重做、迟到结果和无确认路径。
 4. 按 [PR 模板](../../../../.github/PULL_REQUEST_TEMPLATE.md) 提交。贴脱敏的结果摘要，保留原始数据和完整输出在本机。合并、真机验证、更新正式版分别处理。
 

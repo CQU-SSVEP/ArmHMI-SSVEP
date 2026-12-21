@@ -155,6 +155,7 @@ class Recording:
                 entry.setdefault("config", {}).update(defaults)
             plan["markers"] = self.snapshot.get("markers", {})
         plan["name"] = f"{self.name} · 回放 #{row['execution']}"
+        plan.pop("schedule", None)  # One execution replays once, whatever the original blocks were.
         set_sources(plan, [dict(file=str(self.h5), trial=row["execution"])])
         return plan
 

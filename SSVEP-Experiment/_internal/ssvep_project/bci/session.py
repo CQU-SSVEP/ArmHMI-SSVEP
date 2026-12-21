@@ -5,6 +5,7 @@ from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
+import random
 from time import perf_counter
 
 import numpy as np
@@ -16,11 +17,14 @@ from .modules import Prediction, Registry
 from .performance import Performance
 from .parameters import parameters
 from .portable import differences, provenance
-from .plans import DEFAULT_PLAN, filter_feedback, read_plan, sources, validate
+from .plans import DEFAULT_PLAN, expand, filter_feedback, read_plan, schedule, sources, validate
 from .storage.record import Record
 
 HISTORY_LIMIT = 128
 BLOCK_SIZE = 4096
+TRACE_SECONDS = 10
+TRACE_CHANNELS = 32
+AFTER_SIGNAL = ("rating", "rest", "block_rest")
 
 
 def infer(algorithm, window, reset=False):
@@ -37,28 +41,35 @@ def infer(algorithm, window, reset=False):
 class RunSetup:
     """Prepare exactly the selected sources and modules before opening a recording."""
 
-    def __init__(self, plan, registry, resources):
+    def __init__(self, plan, registry, resources, seed=None):
         self.registry = registry or Registry()
         self.plan = deepcopy(plan)
         validate(self.plan, self.registry)
         self.markers = marker_table(self.plan, self.registry)
-        self.sources = sources(self.plan)
-        self.trials = []
-        for number, item in enumerate(self.sources, 1):
+        self.schedule = schedule(self.plan)
+        self.seed = seed
+        # Planned trials in run order. Each list entry is opened once and shared by its repeats.
+        self.items = sources(self.plan)
+        self.order = expand(self.plan, seed)
+        self.sources = [self.items[index] for _, index in self.order]
+        self.blocks = [block for block, _ in self.order]
+        opened = []
+        for number, item in enumerate(self.items, 1):
             try:
                 source = open_source(item)
                 if hasattr(source, "close"):
                     resources.callback(source.close)
-                self.trials.append(source)
+                opened.append(source)
             except (ValueError, OSError) as exc:
                 raise ValueError(f"第 {number} 项：{exc}") from exc
+        self.trials = [opened[index] for _, index in self.order]
         self.info = info = self.trials[0].info
         self.rate = info.rate
         self.width = round(plan["window_s"] * self.rate)
         self.step = round(plan["step_s"] * self.rate)
         if self.width < 20 or self.step < 1:
             raise ValueError("请检查窗口长度和步长")
-        for number, source in enumerate(self.trials, 1):
+        for number, source in enumerate(opened, 1):
             if source.info != info or source.dtype != self.trials[0].dtype:
                 raise ValueError(f"第 {number} 项采样率、通道、单位、模态、数据类型或候选频率不一致")
             if not 0 <= source.onset < source.sample_count:
@@ -101,7 +112,8 @@ def preflight(plan, registry=None):
     """Check initialization only. Always release modules, including on partial failure."""
     with ExitStack() as resources:
         setup = RunSetup(plan, registry, resources)
-        return dict(trials=len(setup.trials), rate=setup.rate, channels=len(setup.info.channels),
+        return dict(trials=len(setup.trials), blocks=setup.schedule["blocks"],
+                    rate=setup.rate, channels=len(setup.info.channels),
                     width=setup.width, step=setup.step, modules=setup.versions, parameters=setup.parameters,
                     markers=setup.markers, reuse_algorithm=setup.reuse, mode="offline", external_output=False,
                     provenance=setup.provenance, warnings=setup.warnings)
@@ -110,7 +122,10 @@ def preflight(plan, registry=None):
 class Session(RunSetup):
     """Trial, attempt and source trial numbers are one-based. Sample ranges are [start, end)."""
 
-    def __init__(self, plan, output, registry=None, subject="", *, clock_mode="manual"):
+    def __init__(self, plan, output, registry=None, subject="", *, clock_mode="manual", seed=None, devices=None,
+                 purpose="experiment", dispatch=None):
+        """dispatch(payload) is the platform's device output. It returns (status, data) to record, or None."""
+        self.dispatch = dispatch
         self.summary = None
         self.attempts = []
         self.retired = []
@@ -121,8 +136,11 @@ class Session(RunSetup):
         self.pending = None
         self.index = 0
         self.attempt = 0
+        self.resume_next = False
+        if seed is None and schedule(plan)["shuffle"]:
+            seed = random.SystemRandom().randrange(2**31)
         with ExitStack() as stack:
-            super().__init__(plan, registry, stack)
+            super().__init__(plan, registry, stack, seed)
             self.performance = Performance(self.rate, self.step, clock_mode)
             self.retired_resources = stack.enter_context(ExitStack())
             self.cue = round(getattr(self.paradigm, "cue_s", 0) * self.rate)
@@ -131,6 +149,7 @@ class Session(RunSetup):
             self.cue += self.prompt_start
             self.rating_duration = round(getattr(self.paradigm, "rating_s", 0) * self.rate)
             self.rest = round(getattr(self.paradigm, "rest_s", 0) * self.rate)
+            self.block_rest = round(self.schedule["block_rest_s"] * self.rate)
             self._begin()
             self.worker = stack.enter_context(ThreadPoolExecutor(max_workers=1)) if self.algorithm else None
             snapshot = dict(plan=self.plan, subject=subject, modules=self.versions, signal=asdict(self.info),
@@ -139,7 +158,11 @@ class Session(RunSetup):
                             source_kinds=[source_kind(item) for item in self.sources],
                             markers=self.markers, clock=clock_mode, version=__version__,
                             provenance=self.provenance, warnings=self.warnings,
-                            mode="offline", external_output=False)
+                            schedule=dict(self.schedule, seed=self.seed,
+                                          order=[[block, index + 1] for block, index in self.order]),
+                            mode="offline", purpose=purpose, external_output=bool(devices))
+            if devices:
+                snapshot["devices"] = dict(devices)
             self.record = Record(Path(output), self.source, snapshot)
             self.directory = self.record.directory
             self.resources = stack.pop_all()
@@ -171,8 +194,10 @@ class Session(RunSetup):
         self.onset = max(0, self.source.onset - source_start)
         self.total = self.source.sample_count - source_start
         self.next_end = self.onset + self.width
-        self.trace_limit = max(1, round(10 * self.rate))
-        self.trace = np.empty(0, dtype=self.source.dtype)
+        self.trace_limit = max(1, round(TRACE_SECONDS * self.rate))
+        shown = min(len(self.info.channels), TRACE_CHANNELS)
+        self.trace_buffer = np.empty((2 * self.trace_limit, shown), dtype=self.source.dtype)
+        self.trace_end = 0
         self.window_count = 0
         self.last_decision_end = None
         self.marker_start = self.marker_count
@@ -189,9 +214,9 @@ class Session(RunSetup):
         self.component = self.before[0] if self.before else None
         self.phase = "component" if self.component else ("cue" if self.cue else "running")
         self.rating_end = self.rating = None
-        every = getattr(self.paradigm, "rating_every", 1)
-        self.ask_rating = self.index + 1 == len(self.trials) or (every and (self.index + 1) % every == 0)
+        self.ask_rating = self.asks_rating(self.index)
         self.rest_end = None
+        self.block_rest_end = None
         self.attempt += 1
         self.execution = len(self.attempts) + 1
         self.offset = self.attempts[-1]["end"] if self.attempts else 0
@@ -201,9 +226,52 @@ class Session(RunSetup):
             self.algorithm_resources.close()
             self.algorithm = self._new_algorithm()
 
+    def asks_rating(self, index):
+        every = getattr(self.paradigm, "rating_every", 1)
+        return index + 1 == len(self.trials) or bool(every and (index + 1) % every == 0)
+
+    def ends_block(self, index):
+        """A rest between blocks follows the last trial of every block but the final one."""
+        return (self.block_rest and index + 1 < len(self.trials)
+                and self.blocks[index + 1] != self.blocks[index])
+
+    def duration(self, index):
+        """Planned samples of one trial from its first prompt to the end of its rests."""
+        rating = self.rating_duration if self.rating_duration and self.asks_rating(index) else 0
+        rest = self.block_rest if self.ends_block(index) else 0
+        return self.cue + self.trials[index].sample_count + rating + self.rest + rest
+
+    def progress(self):
+        """Where the run is in its schedule and roughly how long is left. Pauses add to the estimate."""
+        per_block = len(self.items)
+        block = self.blocks[self.index]
+        left = 0 if self.done else max(0, self.duration(self.index) - self.clock - self.source_start)
+        left += sum(self.duration(i) for i in range(self.index + 1, len(self.trials))) if not self.done else 0
+        return dict(block=block, blocks=self.schedule["blocks"], trial=self.index - (block - 1) * per_block + 1,
+                    per_block=per_block, number=self.index + 1, total=len(self.trials),
+                    complete=sum(a["status"] == "complete" for a in self.attempts),
+                    remaining_s=left / self.rate)
+
+    @property
+    def trace(self):
+        """Read-only preview of the last ten seconds, samples by the first 32 channels."""
+        return self.trace_buffer[max(0, self.trace_end - self.trace_limit):self.trace_end]
+
+    def _keep_trace(self, block):
+        # Writing into a double-length buffer keeps the recent view contiguous without
+        # copying ten seconds of every channel on each tick.
+        block = block[-self.trace_limit:, :self.trace_buffer.shape[1]]
+        if self.trace_end + len(block) > len(self.trace_buffer):
+            recent = self.trace_buffer[self.trace_end - self.trace_limit + len(block):self.trace_end]
+            self.trace_buffer[:len(recent)] = recent
+            self.trace_end = len(recent)
+        self.trace_buffer[self.trace_end:self.trace_end + len(block)] = block
+        self.trace_end += len(block)
+
     def _announce(self):
         self._event("trial_start", phase=self.phase, **self.source.annotations,
-                    source_trial=self.sources[self.index]["trial"], source_start=self.source_start)
+                    source_trial=self.sources[self.index]["trial"], source_start=self.source_start,
+                    block=self.blocks[self.index], item=self.order[self.index][1] + 1)
         if self.component:
             self._event("component", component=asdict(self.component))
 
@@ -296,7 +364,7 @@ class Session(RunSetup):
         self.performance.waiting(0)
         row = dict(**self.identity, start=self.offset, end=self.offset+self.position,
                    source_start=self.source_start, source_trial=self.sources[self.index]["trial"],
-                   onset=self.onset, **self.source.annotations,
+                   block=self.blocks[self.index], onset=self.onset, **self.source.annotations,
                    status=status, valid=status == "complete" and not self.invalid,
                    invalid=self.invalid, decision=self.last_decision, windows=self.window_count)
         if self.rating_duration and self.ask_rating:
@@ -308,14 +376,32 @@ class Session(RunSetup):
         if hasattr(self.source, "close"):
             self.source.close()
 
+    @property
+    def signal_done(self):
+        """The trial's signal has played out and only its rating or rests remain."""
+        return self.phase in AFTER_SIGNAL and self.position == self.total
+
     def pause(self):
+        """A pause discards the trial in progress. One paused during its rests already counts as complete."""
         if not self.done and not self.paused:
             self._event("pause")
-            self._end_attempt("interrupted")
+            self.resume_next = self.signal_done
+            self._end_attempt("complete" if self.resume_next else "interrupted")
             self.phase = "paused"
 
     def resume(self):
         if not self.paused:
+            return
+        if self.resume_next:
+            self.resume_next = False
+            if self.index + 1 == len(self.trials):
+                self.finish("complete")
+                return
+            self.index += 1
+            self.attempt = 0
+            self._begin()
+            self._event("resume")
+            self._announce()
             return
         start = 0 if self.paradigm else self.source_start + self.position
         if start >= self.source.sample_count:
@@ -398,6 +484,13 @@ class Session(RunSetup):
             self.feedback_events.append(event)
             del self.feedback_events[:-HISTORY_LIMIT]
             events.append(event)
+            if self.dispatch is not None:
+                # Act on the preview now, while the trial that produced it is still current. Later in this
+                # step the signal may end and the run move to the next trial or finish.
+                sent = self.dispatch(payload)
+                if sent is not None:
+                    status, data = sent
+                    events.append(self._event("output", module=name, status=status, **data))
         return events
 
     def rate_fatigue(self, value):
@@ -416,6 +509,8 @@ class Session(RunSetup):
             deadline = self.component.end
         elif self.phase == "cue":
             deadline = self.cue
+        elif self.phase == "block_rest":
+            deadline = self.block_rest_end
         elif self.phase in ("rest", "rating"):
             deadline = self.rest_end or self.rating_end
         elif self.algorithm and self.phase == "running":
@@ -437,7 +532,13 @@ class Session(RunSetup):
             self.phase = "rest"
             self.rest_end = self.clock + self.rest
             self._event("phase", phase=self.phase)
-        if not self.rest or self.clock >= self.rest_end:
+        if self.rest and self.clock < self.rest_end:
+            return
+        if self.ends_block(self.index) and self.block_rest_end is None:
+            self.phase = "block_rest"
+            self.block_rest_end = self.clock + self.block_rest
+            self._event("phase", phase=self.phase)
+        if self.block_rest_end is None or self.clock >= self.block_rest_end:
             self._next()
 
     def advance(self, position):
@@ -464,7 +565,7 @@ class Session(RunSetup):
             if block.shape != (end - self.position, len(self.info.channels)):
                 raise ValueError("数据源返回的采样点数或通道数不符")
             self.record.append(block)
-            self.trace = np.concatenate((self.trace, block[:, 0]))[-self.trace_limit:]
+            self._keep_trace(block)
             self.position = end
         self._release_markers()
         if self.algorithm and self.phase == "running":
@@ -491,7 +592,8 @@ class Session(RunSetup):
             return
         try:
             if self.execution > len(self.attempts):
-                self._end_attempt(status)
+                # Stopping during the rests keeps a trial whose signal is already complete.
+                self._end_attempt("complete" if status == "stopped" and self.signal_done else status)
         except Exception as exc:
             status, error = "failed", str(exc)
             raise

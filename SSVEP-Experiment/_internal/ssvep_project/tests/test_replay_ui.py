@@ -9,16 +9,17 @@ from unittest.mock import patch
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtGui import QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QCheckBox, QComboBox, QLineEdit, QScrollArea
+from PySide6.QtWidgets import QComboBox, QScrollArea
 
 from tests.qt_case import QtCase
 
 from bci.app import Console
 from bci.event_ui import MarkerEditor
 from bci.modules import Registry
-from bci.module_editor import ModuleEditor
+from bci.module_editor import FieldEditor
 from bci.plans import DEMO_PLAN, SIMULATED_PLAN, read_plan, save_plan
 from bci.plan_editor import PlanEditor, SimulationEditor
 
@@ -69,6 +70,14 @@ class ConsoleTest(QtCase):
             self.assertIn(b"fbscca", failed.stderr)
             self.assertFalse(list(Path(tmp).iterdir()))
 
+    def enter(self, ui, key, text):
+        """Type into a visible module setting and leave the field."""
+        editor = ui.fields[key]
+        self.assertTrue(editor.isVisibleTo(ui.form), key)
+        editor.control.setText(text)
+        editor.control.editingFinished.emit()
+        return editor
+
     def test_custom_fields_for_three_roles_and_invalid_input(self):
         registry = Registry()
         plan = read_plan()
@@ -78,44 +87,130 @@ class ConsoleTest(QtCase):
             "mode": dict(type="choice", default="A", choices=["A", "B"]),
             "model": dict(type="file", default=""),
         }
-        form = ModuleEditor(plan, registry)
-        self.addCleanup(form.close)
-        form.findChild(QLineEdit, "caption").setText("test")
-        form.findChild(QComboBox, "mode").setCurrentIndex(1)
-        form.findChild(QLineEdit, "model").setText("model.bin")
-        threshold = form.findChild(QLineEdit, "threshold")
-        threshold.setText("nan")
-        with patch("bci.module_editor.QMessageBox.warning") as warn:
-            form.apply()
-            warn.assert_called_once()
-        self.assertFalse(form.result())
-        threshold.setText("0.65")
-        form.findChild(QLineEdit, "tone_hz").setText("880")
-        form.apply()
-        self.assertTrue(form.result())
-        self.assertEqual(form.plan["paradigm"]["config"],
-                         dict(plan["paradigm"]["config"], mode="B", caption="test", model="model.bin"))
-        self.assertEqual(form.plan["algorithm"]["config"]["threshold"], .65)
-        self.assertEqual(form.plan["feedback"][1]["config"]["tone_hz"], 880)
-        self.assertEqual(plan, dict(read_plan(), paradigm=plan["paradigm"]))
-        self.assertNotIn("mode", plan["paradigm"]["config"])
+        with TemporaryDirectory() as tmp, patch("bci.app.Registry", return_value=registry):
+            ui = Console(plan, Path(tmp), headless=True, fast=True)
+            self.addCleanup(ui.close)
+            self.assertEqual(ui.current_plan(), plan)
+            self.enter(ui, ("paradigms", "ssvep_selection", "caption"), "test")
+            ui.fields["paradigms", "ssvep_selection", "mode"].control.setCurrentIndex(1)
+            self.enter(ui, ("paradigms", "ssvep_selection", "model"), "model.bin")
+            key = "algorithms", "fbscca", "threshold"
+            for text in ("nan", "1.5", "abc", ""):
+                with self.subTest(text=text), patch("bci.app.QMessageBox.warning") as warn:
+                    editor = self.enter(ui, key, text)
+                    self.assertTrue(editor.error)
+                    self.assertEqual(editor.control.text(), text)
+                    for action in (ui.button.click, ui.start_dialog, ui.save, ui.check_plan, ui.export_plan,
+                                   ui.edit):
+                        warn.reset_mock()
+                        action()
+                        warn.assert_called_once()
+                    self.assertIsNone(ui.session)
+            # Another edit keeps the unfinished entry on screen.
+            self.enter(ui, ("feedback", "audio_cue", "tone_hz"), "880")
+            self.assertTrue(editor.error)
+            self.assertFalse(self.enter(ui, key, "0.65").error)
+            changed = ui.current_plan()
+            self.assertEqual(changed["paradigm"]["config"],
+                             dict(plan["paradigm"]["config"], mode="B", caption="test", model="model.bin"))
+            self.assertEqual(changed["algorithm"]["config"]["threshold"], .65)
+            self.assertEqual(changed["feedback"][1]["config"]["tone_hz"], 880)
+            self.assertNotIn("mode", plan["paradigm"]["config"])
+
+    def test_typed_value_counts_without_leaving_the_field(self):
+        with TemporaryDirectory() as tmp:
+            ui = Console(read_plan(), Path(tmp), headless=True, fast=True)
+            self.addCleanup(ui.close)
+            ui.fields["algorithms", "fbscca", "threshold"].control.setText("0.9")
+            ui.button.click()
+            self.assertEqual(ui.session.plan["algorithm"]["config"]["threshold"], .9)
+            self.complete(ui)
+            self.assertEqual(ui.answer.text(), "未确认")
+            self.assertEqual(ui.outcome.text(), "共解码 9 窗，未达到确认条件")
+            self.assertIn("0.9", ui.rules.text())
+            self.assertGreater(ui.targets.top, .9)
+
+    def test_bounds_and_formatting_of_one_field(self):
+        seen, errors = [], []
+        editor = FieldEditor("count", dict(type="int", default=3, min=1, max=9))
+        self.addCleanup(editor.deleteLater)
+        editor.edited.connect(seen.append)
+        editor.failed.connect(errors.append)
+        for text in ("2.5", "0", "10", "3", " 4 "):
+            editor.control.setText(text)
+            editor.control.editingFinished.emit()
+        self.assertEqual((seen, len(errors)), ([4], 3))
+        self.assertEqual((editor.value, editor.control.text(), editor.error), (4, "4", ""))
+        self.assertIn("最大 9", editor.control.toolTip())
+
+    def test_file_list_opens_dialog_and_cancel_keeps_file(self):
+        with TemporaryDirectory() as tmp:
+            ui = Console(read_plan(), Path(tmp), headless=True, fast=True)
+            self.addCleanup(ui.close)
+            original = ui.current_plan()
+            last = ui.files.count() - 1
+            for chosen in ("", str(Path(original["source"]["file"]).with_name("target_04_9.75Hz.mat"))):
+                ui.files.setCurrentIndex(last)
+                with patch("bci.app.QFileDialog.getOpenFileName", return_value=(chosen, "")):
+                    ui.files.activated.emit(last)
+                self.assertEqual(ui.dirty, bool(chosen))
+                self.assertEqual(ui.current_plan()["source"], dict(file=chosen, trial=1) if chosen else original["source"])
+
+    def test_save_names_new_plans_and_updates_own_plans(self):
+        with TemporaryDirectory() as tmp:
+            ui = Console(read_plan(), Path(tmp), headless=True, fast=True)
+            self.addCleanup(ui.close)
+            self.assertTrue(ui.save_button.isHidden())
+            path = Path(tmp) / "plans" / "我的方案.json"
+            self.enter(ui, ("algorithms", "fbscca", "threshold"), "0.5")
+            self.assertFalse(ui.save_button.isHidden())
+            with patch("bci.app.QFileDialog.getSaveFileName", return_value=(str(path), "")) as ask:
+                ui.save_button.click()
+                self.assertEqual((ui.title.text(), ui.plan_path), ("我的方案", path.resolve()))
+                self.enter(ui, ("algorithms", "fbscca", "threshold"), "0.6")
+                ui.save_button.click()
+                ask.assert_called_once()
+            self.assertTrue(ui.save_button.isHidden())
+            self.assertEqual(read_plan(path)["algorithm"]["config"]["threshold"], .6)
+            self.assertEqual(read_plan()["algorithm"]["config"]["threshold"], .4)
+
+    def test_wheel_never_changes_a_setting(self):
+        with TemporaryDirectory() as tmp:
+            ui = Console(read_plan(), Path(tmp), headless=True, fast=True)
+            self.addCleanup(ui.close)
+            ui.show()
+            before = ui.current_plan()
+            for control in (ui.files, ui.trial, ui.algorithms, ui.paradigms, ui.blocks_spin):
+                for delta in (120, -120):
+                    point = QPointF(control.rect().center())
+                    self.app.sendEvent(control, QWheelEvent(
+                        point, control.mapToGlobal(point), QPoint(), QPoint(0, delta), Qt.MouseButton.NoButton,
+                        Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
+            self.assertEqual(ui.current_plan(), before)
+            self.assertFalse(ui.dirty)
+
+    def test_choosing_a_result_row_links_scores_and_signal(self):
+        with TemporaryDirectory() as tmp:
+            ui = Console(read_plan(), Path(tmp), headless=True, fast=True)
+            self.addCleanup(ui.close)
+            ui.button.click()
+            self.complete(ui)
+            self.assertEqual(ui.results.rowCount(), 3)
+            self.assertEqual((ui.wave.window["start"], ui.wave.window["end"]), (166, 678))
+            ui.results.setCurrentCell(0, 0)
+            self.assertEqual((ui.wave.window["start"], ui.wave.window["end"]), (38, 550))
+            self.assertEqual(ui.targets.scores, ui.window_events[0]["details"]["scores"])
+            self.assertEqual(ui.window_number.text(), "第 1 窗")
+            self.assertEqual(ui.answer.text(), "13.25")
 
     def test_parameters_survive_switches_and_check_uses_unsaved_values(self):
         with TemporaryDirectory() as tmp:
             ui = Console(read_plan(SIMULATED_PLAN), Path(tmp), headless=True, fast=True)
             self.addCleanup(ui.close)
-            with patch.object(ModuleEditor, "exec", return_value=0):
-                ui.parameters_button.click()
+            self.enter(ui, ("feedback", "value_summary", "precision"), "4")
             self.assertFalse(ui.dirty)
-
-            def change(editor):
-                editor.findChild(QCheckBox, "remove_mean").setChecked(True)
-                editor.findChild(QLineEdit, "precision").setText("2")
-                editor.apply()
-                return editor.result()
-
-            with patch.object(ModuleEditor, "exec", change):
-                ui.parameters_button.click()
+            ui.fields["algorithms", "channel_rms", "remove_mean"].control.setChecked(True)
+            self.enter(ui, ("feedback", "value_summary", "precision"), "2")
             self.assertTrue(ui.dirty)
             saved = ui.current_plan()
             self.assertTrue(saved["algorithm"]["config"]["remove_mean"])
@@ -125,7 +220,7 @@ class ConsoleTest(QtCase):
             ui.files.setCurrentIndex(0)
             self.assertEqual(ui.current_plan(), saved)
             with patch("bci.app.show_check") as show:
-                ui.check_button.click()
+                ui.check_action.trigger()
                 checked = show.call_args.args[0]
             self.assertTrue(checked["parameters"]["algorithms/channel_rms"]["remove_mean"])
             self.assertFalse(list(Path(tmp).iterdir()))
@@ -134,8 +229,8 @@ class ConsoleTest(QtCase):
             ui.save_to(path)
             self.assertEqual(read_plan(path), saved)
             ui.button.click()
-            self.assertFalse(ui.parameters_button.isEnabled())
-            self.assertFalse(ui.check_button.isEnabled())
+            self.assertFalse(ui.fields["feedback", "value_summary", "precision"].isEnabled())
+            self.assertFalse(ui.check_action.isEnabled())
             self.complete(ui)
             snapshot = json.loads((ui.session.directory / "snapshot.json").read_text(encoding="utf8"))
             self.assertEqual(snapshot["parameters"], checked["parameters"])
@@ -145,24 +240,15 @@ class ConsoleTest(QtCase):
             ui = Console(read_plan(), Path(tmp), headless=True, fast=True)
             self.addCleanup(ui.close)
 
-            def change(editor):
-                editor.findChild(QLineEdit, "confirmations").setText("5")
-                editor.findChild(QLineEdit, "tone_hz").setText("880")
-                editor.apply()
-                return editor.result()
-
-            def resize_window(editor):
-                editor.width.setValue(1.25)
-                editor.apply()
-                return editor.result()
-
-            with patch.object(ModuleEditor, "exec", change):
-                ui.parameters_button.click()
+            self.enter(ui, ("algorithms", "fbscca", "confirmations"), "5")
+            self.enter(ui, ("feedback", "audio_cue", "tone_hz"), "880")
             ui.algorithms.setCurrentIndex(ui.algorithms.findData("scca"))
             audio = next(c for c in ui.checks if c.property("module") == "audio_cue")
             audio.setChecked(False)
-            with patch.object(PlanEditor, "exec", resize_window):
-                ui.edit_button.click()
+            ui.timing["window_s"].control.setText("1.25")
+            ui.timing["window_s"].control.editingFinished.emit()
+            self.enter(ui, ("paradigms", "ssvep_selection", "cue_s"), "0.5")
+            self.assertEqual(ui.current_plan()["paradigm"]["config"]["cue_s"], .5)
             self.assertEqual(ui.current_plan()["algorithm"]["config"], {})
             ui.algorithms.setCurrentIndex(ui.algorithms.findData("fbscca"))
             audio.setChecked(True)
@@ -183,7 +269,7 @@ class ConsoleTest(QtCase):
             ui.save_to(path)
             self.assertEqual(read_plan(path), plan)
             with patch("bci.app.show_check") as show:
-                ui.check_button.click()
+                ui.check_action.trigger()
             report = show.call_args.args[0]
             expected = [entry["id"] for entry in plan["feedback"]]
             self.assertEqual([k for k in report["modules"] if k.startswith("feedback/")],
@@ -196,8 +282,7 @@ class ConsoleTest(QtCase):
         with TemporaryDirectory() as tmp:
             ui = Console(read_plan(SIMULATED_PLAN), Path(tmp), headless=True, fast=True)
             self.addCleanup(ui.close)
-            self.assertFalse(ui.monitor_button.isEnabled())
-            editor = PlanEditor(ui.current_plan(), ui)
+            self.assertFalse(ui.monitor_action.isVisible())
 
             def configure(dialog):
                 dialog.rows.item(0, 1).setText("0")
@@ -206,14 +291,14 @@ class ConsoleTest(QtCase):
                 return dialog.result()
 
             with patch.object(MarkerEditor, "exec", configure):
-                editor.marker_button.click()
-            editor.apply()
-            ui.load(editor.plan, dirty=True)
+                ui.edit_markers()
+            self.assertTrue(ui.dirty)
+            self.assertEqual(ui.marker_info.text(), "2 个编码")
             path = Path(tmp) / "marked.json"
             ui.save_to(path)
             self.assertEqual(read_plan(path)["markers"]["note"], dict(code=42, label="人工备注"))
             ui.button.click()
-            ui.monitor_button.click()
+            ui.monitor_action.trigger()
             self.assertTrue(ui.monitor.isVisible())
             ui.marker_menu.actions()[0].trigger()
             ui.monitor.refresh()
@@ -226,10 +311,9 @@ class ConsoleTest(QtCase):
             self.assertIsNone(ui.monitor)
             self.assertNotIn("markers", ui.current_plan())
 
-    def test_marker_editor_rejects_duplicates_and_separates_paradigms(self):
-        editor = PlanEditor(read_plan())
-        self.addCleanup(editor.close)
-        form = MarkerEditor({}, editor)
+    def test_marker_editor_rejects_duplicates(self):
+        form = MarkerEditor({})
+        self.addCleanup(form.close)
         form.rows.item(0, 1).setText("10")
         form.rows.item(1, 1).setText("10")
         with patch("bci.event_ui.QMessageBox.warning") as warning:
@@ -238,10 +322,7 @@ class ConsoleTest(QtCase):
         self.assertFalse(form.result())
         form.rows.item(1, 1).setText("")
         form.apply()
-        editor.marker_tables[editor.active_id] = form.markers
-        editor.mode.setCurrentIndex(editor.mode.count() - 1)
-        editor.apply()
-        self.assertNotIn("markers", editor.plan)
+        self.assertEqual(form.markers, {"trial_start": dict(code=10, label="执行开始")})
 
     def test_waveform_and_confirmed_index_survive_dropping_old_rows(self):
         with TemporaryDirectory() as tmp:
@@ -260,7 +341,9 @@ class ConsoleTest(QtCase):
                 ui.tick()
             self.assertEqual(s.summary["windows"], 159)
             self.assertIn("159", ui.outcome.text())
-            self.assertEqual(ui.cells[-1][0].text(), "159")
+            self.assertEqual(ui.results.item(ui.results.rowCount()-1, 0).text(), "159")
+            self.assertEqual(ui.results.rowCount(), 128)
+            self.assertEqual(ui.window_number.text(), "第 159 窗")
             self.assertFalse(ui.wave.grab().isNull())
 
     def test_external_trial_number_survives_console_and_editor(self):
@@ -304,18 +387,30 @@ class ConsoleTest(QtCase):
                 self.app.processEvents()
                 for area in ui.findChildren(QScrollArea):
                     self.assertEqual(area.horizontalScrollBar().maximum(), 0)
-                for control in (ui.button, ui.chooser, ui.targets, ui.wave, ui.display_button):
+                sidebar = next(a for a in ui.findChildren(QScrollArea) if a.widget() is ui.form)
+                for control in (ui.button, ui.start_button, ui.home_button, ui.files, ui.algorithms, ui.paradigms,
+                                ui.results, ui.targets, ui.wave, ui.answer):
+                    if ui.form.isAncestorOf(control):  # the settings column scrolls on small screens
+                        sidebar.ensureWidgetVisible(control)
+                        self.app.processEvents()
                     self.assertTrue(control.isVisible())
                     self.assertFalse(control.visibleRegion().isEmpty())
-            self.assertEqual(ui.title.text(), ui.plan["name"])
-            self.assertFalse(ui.pause_button.isVisible())
+            self.assertIn(ui.plan["name"], ui.windowTitle())
+            idle = (ui.save_action, ui.export_action, ui.check_action, ui.history_action)
+            self.assertTrue(all(a.isEnabled() for a in idle))
+            self.assertFalse(ui.monitor_action.isVisible())
             ui.button.click()
             ui.timer.stop()
-            self.assertTrue(ui.pause_button.isVisible())
-            self.assertTrue(ui.redo_button.isVisible())
-            self.assertFalse(ui.display_button.isEnabled())
+            self.assertEqual(ui.button.text().strip(), "停止试跑")
+            self.assertTrue(ui.monitor_action.isVisible())
+            self.assertFalse(any(a.isEnabled() for a in idle))
+            for control in (ui.start_button, ui.home_button, ui.form):
+                self.assertFalse(control.isEnabled())
+            self.assertEqual(ui.page, "plan")
             ui.button.click()
-            self.assertTrue(ui.display_button.isEnabled())
+            self.assertEqual(ui.session.summary["status"], "stopped")
+            self.assertTrue(ui.start_button.isEnabled())
+            self.assertEqual(ui.button.text().strip(), "试跑")
 
     def test_discovered_paradigm_and_algorithm_keep_independent_config(self):
         registry = Registry()
@@ -327,14 +422,23 @@ class ConsoleTest(QtCase):
         with TemporaryDirectory() as tmp, patch("bci.app.Registry", return_value=registry):
             ui = Console(plan, Path(tmp), headless=True, fast=True)
             self.addCleanup(ui.close)
-            dialog = PlanEditor(ui.current_plan(), ui)
-            self.assertEqual(dialog.mode.currentData(), "lab_trial")
-            self.assertFalse(dialog.threshold.isEnabled())
-            dialog.mode.setCurrentIndex(dialog.mode.findData("ssvep_selection"))
-            self.assertNotIn("full_trial", dialog.config)
-            dialog.mode.setCurrentIndex(dialog.mode.findData("lab_trial"))
-            dialog.apply()
-            self.assertEqual(dialog.plan, plan)
+            self.assertEqual(ui.paradigms.currentData(), "lab_trial")
+            self.assertEqual(ui.current_plan(), plan)
+
+            def choose(key):
+                index = ui.paradigms.findData(key) if key else ui.paradigms.count() - 1
+                ui.paradigms.setCurrentIndex(index)
+                ui.paradigms.activated.emit(index)
+
+            choose("ssvep_selection")
+            self.assertEqual(ui.current_plan()["paradigm"], dict(id="ssvep_selection", config={}))
+            self.assertTrue(ui.fields["paradigms", "ssvep_selection", "cue_s"].isVisibleTo(ui.form))
+            choose("lab_trial")
+            self.assertEqual(ui.current_plan()["paradigm"], plan["paradigm"])
+            choose(None)
+            self.assertIsNone(ui.current_plan()["paradigm"])
+            self.assertTrue(ui.groups["schedule"].isHidden())
+            choose("lab_trial")
             ui.algorithms.setCurrentIndex(ui.algorithms.findData("fbscca"))
             self.assertEqual(ui.current_plan()["algorithm"]["config"], {})
             ui.algorithms.setCurrentIndex(ui.algorithms.findData("lab_spectrum"))
@@ -365,7 +469,8 @@ class ConsoleTest(QtCase):
             path = Path(tmp) / "custom.json"
             ui.save_to(path)
             self.assertEqual(read_plan(path)["source"]["channels"], 3)
-            self.assertFalse(ui.display_button.isEnabled())
+            self.assertFalse(ui.flicker_line.isVisibleTo(ui.form))
+            self.assertFalse(ui.paradigms.model().item(0).isEnabled())
             ui.button.click()
             self.complete(ui)
             self.assertEqual(len(ui.values.value), 3)
@@ -375,6 +480,7 @@ class ConsoleTest(QtCase):
             self.assertFalse(ui.values.isHidden())
             self.assertNotIn("Hz", ui.prediction_header.text())
             self.assertIn("维", ui.result_info.text())
+            self.assertIn(ui.answer.text(), ui.session.info.channels)
             file = read_plan()["source"]["file"]
             ui.files.setCurrentIndex(ui.files.findData(file))
             self.assertEqual(ui.current_plan()["source"], dict(file=file, trial=1))
@@ -435,7 +541,7 @@ class ConsoleTest(QtCase):
                 ui.session.pending.result(timeout=10)
             ui.tick()
         self.assertEqual(ui.session.summary["status"], "complete")
-        self.assertEqual(ui.state.text(), "回放完成")
+        self.assertEqual(ui.state.text(), "试跑完成" if ui.mode == "trial" else "实验完成")
 
     def test_editor_reorder_save_reload_and_pause(self):
         with TemporaryDirectory() as tmp:
@@ -443,24 +549,31 @@ class ConsoleTest(QtCase):
             self.addCleanup(ui.close)
             ui.open_path(DEMO_PLAN)
             dialog = PlanEditor(ui.current_plan(), ui)
-            dialog.name.setText("顺序验证")
             dialog.move(1)
             dialog.duplicate()
             dialog.remove()
-            dialog.cue.setValue(.5)
             dialog.apply()
-            ui.load(dialog.plan, dirty=True)
-            ui.subject.setText("S01")
+            ui.load(dialog.plan, dirty=True, keep_drafts=True)
+            self.assertEqual(ui.plan_path, DEMO_PLAN)
+            ui.name_edit.setText("顺序验证")
+            ui.name_edit.textEdited.emit("顺序验证")
+            self.enter(ui, ("paradigms", "ssvep_selection", "cue_s"), "0.5")
+            expected = ui.current_plan()
+            self.assertEqual(expected["name"], "顺序验证")
             path = Path(tmp) / "plan.json"
             ui.save_to(path)
-            ui.switch_plan(0)
+            ui.open_path(DEMO_PLAN)
             ui.open_path(path)
             self.assertFalse(ui.dirty)
-            self.assertEqual(ui.current_plan(), dialog.plan)
-            self.assertNotIn("S01", path.read_text(encoding="utf-8"))
+            self.assertEqual(ui.current_plan(), expected)
+            ui.sample.setCurrentIndex(2)
             ui.button.click()
-            self.assertEqual(ui.session.phase, "cue")
-            self.assertFalse(ui.chooser.isEnabled())
+            self.assertEqual(ui.session.trials[0].annotations["target_hz"], 13.75)
+            self.assertEqual(len(ui.session.trials), 1)
+            self.complete(ui)
+            ui.start_experiment(subject="S01")
+            self.assertEqual((ui.page, ui.session.phase), ("run", "cue"))
+            self.assertFalse(ui.home_button.isEnabled())
             for _ in range(5):
                 ui.tick()
             ui.pause_button.click()
@@ -468,26 +581,40 @@ class ConsoleTest(QtCase):
             self.assertTrue(ui.session.paused)
             ui.pause_button.click()
             self.assertEqual(ui.session.attempt, 2)
-            ui.invalid_action.trigger()
-            ui.redo_button.click()
-            self.assertEqual(ui.session.attempt, 3)
             self.complete(ui)
             s = ui.session
-            self.assertEqual([a["status"] for a in s.attempts[:2]], ["interrupted", "replaced"])
-            self.assertTrue(s.attempts[1]["invalid"])
+            self.assertEqual(s.attempts[0]["status"], "interrupted")
             self.assertEqual([a["decision"] for a in s.attempts if a["valid"]], [9.75, 13.25, 13.75])
-            self.assertTrue(ui.history.isEnabled())
-            self.assertTrue(ui.chooser.isEnabled())
+            self.assertNotIn("S01", path.read_text(encoding="utf-8"))
+            snapshot = json.loads((s.directory / "snapshot.json").read_text(encoding="utf-8"))
+            self.assertEqual((snapshot["subject"], snapshot["purpose"]), ("S01", "experiment"))
+            self.assertEqual(ui.run_view.trials.rowCount(), 4)
+            self.assertIn("3 / 3", ui.run_view.score.text())
+            self.assertTrue(ui.next_button.isVisibleTo(ui))
+            ui.back_button.click()
+            self.assertEqual(ui.page, "plan")
+            self.assertTrue(ui.home_button.isEnabled())
 
     def test_stop_from_pause_preserves_execution(self):
         with TemporaryDirectory() as tmp:
             ui = Console(read_plan(), Path(tmp), headless=True, fast=True)
             self.addCleanup(ui.close)
-            ui.button.click()
+            ui.start_experiment()
             ui.tick()
             ui.pause_button.click()
-            ui.button.click()
+            ui.abort_button.click()
             self.assertEqual(ui.session.summary["samples"], 64)
             self.assertEqual(ui.session.summary["status"], "stopped")
             self.assertEqual(len(ui.session.attempts), 1)
             self.assertEqual(ui.session.attempts[0]["status"], "interrupted")
+
+    def test_escape_stops_a_trial_run(self):
+        with TemporaryDirectory() as tmp:
+            ui = Console(read_plan(), Path(tmp), headless=True, fast=True)
+            self.addCleanup(ui.close)
+            ui.button.click()
+            ui.tick()
+            QTest.keyClick(ui, Qt.Key.Key_Escape)
+            self.assertEqual(ui.session.summary["status"], "stopped")
+            snapshot = json.loads((ui.session.directory / "snapshot.json").read_text(encoding="utf-8"))
+            self.assertEqual(snapshot["purpose"], "trial")

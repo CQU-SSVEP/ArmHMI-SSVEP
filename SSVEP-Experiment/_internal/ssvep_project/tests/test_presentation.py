@@ -1,4 +1,5 @@
 """No visible window, audio, settings, devices or network in these tests."""
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
@@ -15,9 +16,10 @@ from tests.qt_case import QtCase
 from PySide6.QtWidgets import QApplication
 
 from bci.app import Console
-from bci.plan_editor import ComponentEditor, PlanEditor
+from bci.device_ui import DeviceSettings
+from bci.plan_editor import ComponentEditor
 from bci.plans import PRESENTATION_PLAN, read_plan, save_plan, validate
-from bci.presentation import DisplaySettings, Participant, check_refresh, luminance
+from bci.presentation import Participant, check_refresh, luminance
 from bci.session import Session
 
 
@@ -33,10 +35,9 @@ class PresentationTests(QtCase):
     def start(self):
         ui = Console(self.plan, self.root, headless=True, fast=True)
         self.addCleanup(ui.close)
-        ui.enable_flicker = True  # headless must still force static previews
-        ui.button.click()
+        ui.start_experiment(flicker=True)  # headless must still force static previews
+        self.assertEqual(ui.page, "run")
         self.assertFalse(ui.participant.flicker)
-        self.assertFalse(ui.enable_flicker)
         return ui
 
     def until(self, ui, condition):
@@ -48,27 +49,38 @@ class PresentationTests(QtCase):
             ui.tick()
         self.fail((ui.session.phase, ui.session.clock, ui.state.text()))
 
-    def test_editor_round_trip_and_isolation(self):
-        plan = PlanEditor(self.plan)
-        editor = ComponentEditor(plan.config)
+    def test_steps_editor_round_trip_and_isolation(self):
+        original = deepcopy(self.cfg)
+        editor = ComponentEditor(self.cfg)
         editor.insert({"kind": "text", "text": "准备", "seconds": 2})
         editor.move(-1)
-        editor.columns.setValue(3)
-        editor.contrast.setValue(.3)
-        editor.phase_step.setValue(90)
-        editor.every.setValue(2)
         editor.apply()
-        self.assertEqual(len(plan.config["before"]), 3)
-        plan.config = editor.config
-        plan.apply()
+        self.assertEqual(self.cfg, original)
+        steps = editor.config["before"]
+        self.assertEqual(len(steps), len(original["before"]) + 1)
+        self.assertEqual(steps[-2], dict(kind="text", seconds=2, text="准备"))
+        ui = Console(self.plan, self.root, headless=True, fast=True)
+        self.addCleanup(ui.close)
+
+        def add_fixation(dialog):
+            dialog.insert({"kind": "fixation", "seconds": .5})
+            dialog.apply()
+            return dialog.result()
+
+        with patch.object(ComponentEditor, "exec", add_fixation):
+            ui.edit_steps()
+        for key, text in (("columns", "3"), ("contrast", "0.3"), ("phase_step_deg", "90"), ("rating_every", "2")):
+            field = ui.fields["paradigms", "ssvep_selection", key]
+            field.control.setText(text)
+            field.control.editingFinished.emit()
+        self.assertTrue(ui.dirty)
+        self.assertEqual(ui.steps.text(), f"{len(original['before']) + 1} 步")
         path = self.root / "test.json"
-        save_plan(plan.plan, path)
+        save_plan(ui.current_plan(), path)
         saved = read_plan(path)["paradigm"]["config"]
-        self.assertEqual(saved, editor.config)
-        self.assertEqual(saved["before"][2]["text"], "准备")
-        self.assertEqual(saved["phase_step_deg"], 90)
-        self.assertEqual(saved["rating_every"], 2)
-        self.assertEqual(saved["columns"], 3)
+        self.assertEqual(saved["before"][-1], dict(kind="fixation", seconds=.5))
+        self.assertEqual((saved["columns"], saved["contrast"], saved["phase_step_deg"], saved["rating_every"]),
+                         (3, .3, 90, 2))
         self.assertNotIn("flicker", saved)
 
     def test_invalid_options(self):
@@ -138,14 +150,14 @@ class PresentationTests(QtCase):
         self.assertEqual(s.summary["windows"], 9)
         for name in ("prompt.wav", "cue.wav", "subject-running.png", "subject-rating.png"):
             self.assertTrue((s.directory / name).is_file())
-        logs = [json.loads(t) for t in (s.directory / "events.jsonl").read_text().splitlines()]
+        logs = [json.loads(t) for t in (s.directory / "events.jsonl").read_text(encoding="utf-8").splitlines()]
         self.assertEqual([e["status"] for e in logs if e["event"] == "rating"],
                          ["answered", "answered", "timeout"])
         report = json.loads((s.directory / "presentation.json").read_text())
         self.assertFalse(report["flicker"])
         self.assertEqual(report["draw_count"], 0)
 
-    def test_esc_close_and_redo_while_rating(self):
+    def test_esc_redoes_a_trial_and_a_pause_after_its_signal_moves_on(self):
         self.plan.update(algorithm=None, feedback=[])
         ui = self.start()
         s, view = ui.session, ui.participant
@@ -153,19 +165,24 @@ class PresentationTests(QtCase):
         self.assertTrue(s.paused)
         self.assertFalse(view.isVisible())
         self.assertFalse(view.frame_timer.isActive())
+        self.assertIn("重做", ui.run_view.phase.text())
         ui.pause_button.click()
+        self.assertEqual((s.index, s.attempt), (0, 2))
         self.until(ui, lambda: s.phase == "rating")
         view.close()
         self.assertTrue(s.paused)
+        self.assertIn("下一个试次", ui.run_view.phase.text())
         ui.pause_button.click()
-        self.until(ui, lambda: s.phase == "rating")
-        ui.redo_button.click()
-        self.assertEqual((s.index, s.attempt, s.phase), (0, 4, "component"))
-        self.assertEqual([r["status"] for r in s.attempts], ["interrupted", "interrupted", "replaced"])
-        self.assertEqual([r["end"] for r in s.attempts], [0, 1114, 2228])
-        self.assertIsNone(s.rating)
-        ui.button.click()
+        self.assertEqual((s.index, s.phase), (1, "component"))
+        self.assertEqual([r["status"] for r in s.attempts], ["interrupted", "complete"])
+        self.assertEqual([r["end"] for r in s.attempts], [0, 1114])
+        self.assertIsNone(s.attempts[1]["fatigue"])
+        ui.abort_button.click()
         self.assertFalse(view.isVisible())
+        self.assertEqual(s.summary["valid_trials"], 1)
+        self.assertTrue(ui.back_button.isVisibleTo(ui))
+        self.assertTrue(ui.next_button.isVisibleTo(ui))
+        self.assertIn("中止", ui.run_view.position.text())
 
     def test_only_actual_feedback_is_displayed(self):
         self.plan["feedback"] = []
@@ -173,24 +190,25 @@ class PresentationTests(QtCase):
         self.until(ui, lambda: ui.session.phase == "feedback")
         self.assertIsNone(ui.participant.detail)
         self.assertNotEqual(ui.participant.scene, "feedback")
-        ui.button.click()
+        ui.abort_button.click()
 
     def test_screen_settings_and_off_mode(self):
         ui = Console(self.plan, self.root, headless=True, fast=True)
         self.addCleanup(ui.close)
-        screen = QApplication.primaryScreen()
-        dialog = DisplaySettings(ui, "fullscreen", screen, True)
-        self.assertIs(dialog.screen.currentData(), screen)
-        self.assertEqual(dialog.mode.currentData(), "fullscreen")
+        dialog = DeviceSettings(ui.local, ui)
+        self.addCleanup(dialog.deleteLater)
+        self.assertEqual(dialog.screen.currentData(), QApplication.primaryScreen().name())
         dialog.mode.setCurrentIndex(dialog.mode.findData("off"))
-        self.assertFalse(dialog.flicker.isChecked())
-        ui.display_mode = "off"
-        ui.button.click()
+        self.assertFalse(dialog.screen.isEnabled())
+        self.assertEqual(dialog.values()["display"]["mode"], "off")
+        ui.local["display"]["mode"] = "off"
+        ui.start_experiment()
         self.assertFalse(ui.participant.isVisible())
+        self.assertIn("不显示", ui.run_view.values["display"][1].text())
         self.until(ui, lambda: ui.session.phase == "rating")
         QTest.keyClick(ui, Qt.Key.Key_5)
         self.assertEqual(ui.session.rating, 5)
-        ui.button.click()
+        ui.abort_button.click()
 
     def test_sinusoid_and_refresh_guard(self):
         check_refresh([9.25, 14.75], 60)

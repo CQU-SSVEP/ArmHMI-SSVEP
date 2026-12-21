@@ -5,7 +5,7 @@
   "parameters": {
     "precision": {
       "type": "int",
-      "label": "向量有效数字位数",
+      "label": "有效数字位数",
       "default": 4,
       "min": 1,
       "max": 12

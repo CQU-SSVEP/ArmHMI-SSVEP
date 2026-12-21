@@ -1,0 +1,25 @@
+{
+  "name": "机械臂指令 · 文件回放",
+  "source": {
+    "file": "@samples/target_03_13.25Hz.mat",
+    "trial": 1
+  },
+  "paradigm": {
+    "id": "ssvep_selection",
+    "config": {}
+  },
+  "window_s": 2,
+  "step_s": 0.25,
+  "algorithm": {
+    "id": "fbscca",
+    "config": {}
+  },
+  "feedback": [
+    {
+      "id": "arm_command",
+      "config": {
+        "commands": "13.25=LEFT, 12.25=RIGHT, 9.25=HOME"
+      }
+    }
+  ]
+}
