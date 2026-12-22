@@ -7,10 +7,11 @@ from PySide6.QtWidgets import (
 from .home import table
 from .plots import Waveform
 from .storage.history import STATUS
+from .stimuli import is_correct, target_text
 from .style import CENTER, GREEN, INK, MUTED, RED, elastic, label, panel
 from .values import compact
 
-PHASES = {"component": "准备", "cue": "目标提示", "running": "刺激", "feedback": "已确认，等待试次结束",
+PHASES = {"component": "准备", "cue": "目标提示", "feedback": "已确认，等待试次结束",
           "rating": "疲劳评分", "rest": "休息", "block_rest": "组间休息", "paused": "已暂停"}
 GAP = "\u00a0"
 
@@ -90,7 +91,7 @@ class RunView(QWidget):
         self.trials = table(["序号", "组", "目标", "结果", "状态"])
         header = self.trials.horizontalHeader()
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        for col, width in ((0, 64), (1, 52), (2, 110), (4, 150)):
+        for col, width in ((0, 64), (1, 52), (2, 150), (4, 150)):
             header.setSectionResizeMode(col, QHeaderView.ResizeMode.Fixed)
             self.trials.setColumnWidth(col, width)
         self.trials.setSelectionMode(self.trials.SelectionMode.NoSelection)
@@ -129,7 +130,7 @@ class RunView(QWidget):
             text = f"第 {p['number']} / {p['total']} 个试次"
         self.position.setText(text)
         self.bar.setValue(p["complete"])
-        phase = PHASES.get(s.phase, "")
+        phase = s.active_name if s.phase == "running" else PHASES.get(s.phase, "")
         if s.phase == "block_rest" and s.block_rest_end is not None:
             phase += f" {max(0, s.block_rest_end - s.clock) / s.rate:.0f}{GAP}s"
         self.phase.setText(phase)
@@ -142,33 +143,33 @@ class RunView(QWidget):
     def sync_attempts(self):
         s = self.session
         for row in s.attempts[self.shown_attempts:]:
-            target = row.get("target_hz")
             decision = row.get("decision")
             result = "—" if decision is None else compact(decision)
-            if isinstance(decision, (int, float)) and target is not None and s.info.frequencies:
-                result += f"{GAP}Hz" + ("   正确" if abs(decision - target) < 1e-6 else "   错误")
+            if isinstance(decision, (int, float)) and s.info.frequencies:
+                result += f"{GAP}Hz"
+            right = is_correct(row)
+            if right is not None:
+                result += "   正确" if right else "   错误"
             status = STATUS.get(row["status"], row["status"])
             if row["status"] == "interrupted":
                 status = "暂停，已作废"
             elif row["status"] == "complete" and row.get("fatigue") is not None:
                 status += f"，疲劳 {row['fatigue']}"
             values = [str(row["trial"]), str(row.get("block", 1)),
-                      "—" if target is None else f"{target:g}{GAP}Hz", result, status]
+                      target_text(row), result, status]
             number = self.trials.rowCount()
             self.trials.insertRow(number)
             for col, value in enumerate(values):
                 cell = QTableWidgetItem(value)
-                cell.setTextAlignment(CENTER if col < 3 else Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+                cell.setTextAlignment(CENTER if col < 2 else Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
                 if row["status"] != "complete":
                     cell.setForeground(Qt.GlobalColor.gray)
                 self.trials.setItem(number, col, cell)
             self.trials.scrollToBottom()
         self.shown_attempts = len(s.attempts)
-        scored = [a for a in s.attempts if a["status"] == "complete" and a.get("target_hz") is not None
-                  and isinstance(a.get("decision"), (int, float))]
-        if scored and s.info.frequencies:
-            right = sum(abs(a["decision"] - a["target_hz"]) < 1e-6 for a in scored)
-            self.score.setText(f"识别正确 {right} / {len(scored)}")
+        scored = [right for a in s.attempts if a["status"] == "complete" and (right := is_correct(a)) is not None]
+        if scored:
+            self.score.setText(f"识别正确 {sum(scored)} / {len(scored)}")
 
     def show_paused(self, note):
         self.phase.setText(f"已暂停{GAP*2}·{GAP*2}{note}")

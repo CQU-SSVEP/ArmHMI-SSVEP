@@ -1,21 +1,15 @@
 """Local participant display. The window receives scenes, never EEG or prediction scores."""
-from math import ceil, isfinite, radians, sin, tau
+from math import ceil, isfinite
 from time import perf_counter
 
 from PySide6.QtCore import QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QApplication, QWidget
 
-CENTER = Qt.AlignmentFlag.AlignCenter
-BACKGROUND = "#101927"
-TEXT = "#eaf1fa"
-BLUE = "#6ab7ff"
-GREEN = "#65e4be"
+from .drawing import BACKGROUND, BLUE, Scene, fixation, is_animated, paint, picture, write
+from .stimuli import ICON
 
-
-def luminance(frequency, contrast, elapsed, phase_deg=0):
-    """Same sinusoid as core.ssvep_block, evaluated at draw time."""
-    return round(127.5 * (1 + contrast * sin(tau * frequency * elapsed + radians(phase_deg))))
+PICTURES = ("cue", "stimulus", "feedback")
 
 
 def check_refresh(frequencies, refresh):
@@ -44,11 +38,28 @@ class Participant(QWidget):
         self.execution = 0
         self.refresh = 60
         self.monitor = {}
-        self.frequencies = ()
-        self.columns = 4
-        self.contrast = .6
-        self.phase_step = 0
-        self.onset = self.end = 0
+        self.stimuli = ()
+        self.paradigm = None
+        self.target = None
+        self.moving = ()
+        self.error = None
+        self.onset = self.end = self.scene_start = 0
+
+    def prepare(self, stimuli, paradigm, flicker=False, still=False):
+        """Set what this run shows. Reads every picture once, so a broken file stops the run before it starts."""
+        self.stimuli, self.paradigm = tuple(stimuli), paradigm
+        self.flicker = flicker
+        self.target = self.error = None
+        self.frames.clear()
+        for stimulus in self.stimuli:
+            if stimulus.image and not stimulus.image.startswith(ICON):
+                picture(stimulus.image)
+        if still:
+            self.moving = ()
+        elif hasattr(paradigm, "draw"):
+            self.moving = PICTURES
+        else:
+            self.moving = ("stimulus",) if flicker or any(map(is_animated, self.stimuli)) else ()
 
     def open_on(self, screen, mode):
         self.winId()
@@ -70,6 +81,7 @@ class Participant(QWidget):
             return
         self.frame_timer.stop()
         self.scene, self.detail = scene, detail
+        self.scene_start = perf_counter()
         self.setCursor(Qt.CursorShape.PointingHandCursor if scene == "rating" else Qt.CursorShape.BlankCursor)
         self.update()
 
@@ -89,8 +101,9 @@ class Participant(QWidget):
     def report(self, mode, headless):
         intervals = [b - a for (i, a), (j, b) in zip(self.frames, self.frames[1:]) if i == j]
         return dict(mode=mode, screen=self.monitor, headless=headless, flicker=self.flicker,
-                    refresh_hz=self.refresh, columns=self.columns, contrast=self.contrast,
-                    phase_step_deg=self.phase_step,
+                    refresh_hz=self.refresh, columns=getattr(self.paradigm, "columns", None),
+                    contrast=getattr(self.paradigm, "contrast", None),
+                    phase_step_deg=getattr(self.paradigm, "phase_step_deg", None),
                     draw_count=len(self.frames), max_interval_ms=round(max(intervals, default=0)*1000, 3),
                     long_intervals=sum(dt * self.refresh > 1.5 for dt in intervals),
                     draw_columns=["execution", "seconds_from_onset"], draws=self.frames)
@@ -123,14 +136,6 @@ class Participant(QWidget):
                     self.rated.emit(i)
                     return
 
-    def write(self, painter, rect, message, size, color=TEXT):
-        font = QFont("Microsoft YaHei UI")
-        font.setPixelSize(max(11, round(size)))
-        font.setWeight(QFont.Weight.DemiBold)
-        painter.setFont(font)
-        painter.setPen(QColor(color))
-        painter.drawText(rect, CENTER | Qt.TextFlag.TextWrapAnywhere, message)
-
     def paintEvent(self, event):
         p = QPainter(self)
         p.fillRect(self.rect(), QColor(BACKGROUND))
@@ -138,68 +143,50 @@ class Participant(QWidget):
         w, h = self.width(), self.height()
         unit = min(w / 1.5, h)
         if self.scene == "rating":
-            self.write(p, QRectF(0, h*.18, w, h*.16), "现在感觉有多疲劳？", unit*.058)
+            write(p, QRectF(0, h*.18, w, h*.16), "现在感觉有多疲劳？", unit*.058)
             choices = list(self.choices())
             for i, r in enumerate(choices, 1):
                 p.setPen(QPen(QColor("#445a73"), 2))
                 p.setBrush(QColor("#20334b"))
                 p.drawRoundedRect(r, 12, 12)
-                self.write(p, r, str(i), unit*.069)
+                write(p, r, str(i), unit*.069)
             for r, msg in ((choices[0], "不疲劳"), (choices[-1], "非常疲劳")):
-                self.write(p, r.translated(0, r.height()*.9), msg, unit*.032, BLUE)
-            self.write(p, QRectF(0, h*.82, w, h*.08), "按数字键 1 – 5 或点击选择", unit*.03, "#a0b5ce")
+                write(p, r.translated(0, r.height()*.9), msg, unit*.032, BLUE)
+            write(p, QRectF(0, h*.82, w, h*.08), "按数字键 1 – 5 或点击选择", unit*.03, "#a0b5ce")
         elif self.scene == "text":
-            self.write(p, QRectF(w*.09, h*.08, w*.82, h*.84), self.detail, unit*.062)
+            write(p, QRectF(w*.09, h*.08, w*.82, h*.84), self.detail, unit*.062)
         elif self.scene == "fixation":
-            r = int(unit*.035)
-            p.setPen(QPen(QColor(TEXT), max(2, unit*.006)))
-            p.drawLine(w//2 - r, h//2, w//2 + r, h//2)
-            p.drawLine(w//2, h//2 - r, w//2, h//2 + r)
-        elif self.scene in ("cue", "grid", "feedback"):
-            self.draw_targets(p)
+            fixation(p, QRectF(self.rect()))
+        elif self.scene in PICTURES:
+            self.draw_picture(p)
         p.end()
 
-    def draw_targets(self, p):
+    def draw_picture(self, p):
+        """One frame of a cue, a stimulus or a confirmed choice. Its time is read just before drawing."""
         now = perf_counter()
-        animated = self.scene == "grid" and self.flicker
-        elapsed = now - self.onset
-        if animated:
-            if now >= self.end:
+        running = self.scene == "stimulus"
+        elapsed = now - (self.onset if running else self.scene_start)
+        if self.scene in self.moving:
+            if running and self.flicker and now >= self.end:
                 return
-            if elapsed < 0:
+            if elapsed < 0 and self.flicker:
                 self.deadline = self.onset
                 self.frame_timer.start(ceil(-1000 * elapsed))
                 return
+            elapsed = max(0, elapsed)
             # The timer requests repaints. A missed deadline never shifts the next cycle.
-            self.frames.append((self.execution, round(elapsed, 6)))
-            deadline = (int(elapsed * self.refresh) + 1) / self.refresh
-            self.deadline = min(self.end, self.onset + deadline)
-            self.frame_timer.start(max(1, ceil(1000 * (self.deadline - now))))
-        w, h = self.width(), self.height()
-        cols = min(self.columns, len(self.frequencies))
-        rows = ceil(len(self.frequencies) / cols)
-        dx, dy = w*.92/cols, h*.84/rows
-        size = min(dx, dy)*.76
-        if self.scene != "grid":
-            title, color = ("请注视蓝框目标", BLUE) if self.scene == "cue" else ("已选中", GREEN)
-            self.write(p, QRectF(0, h*.018, w, h*.08), title, min(h, w/1.5)*.038, color)
-        for i, frequency in enumerate(self.frequencies):
-            x = w*.04 + (i % cols + .5)*dx
-            y = h*.11 + (i // cols + .5)*dy
-            rect = QRectF(x-size/2, y-size/2, size, size)
-            selected = self.scene != "grid" and frequency == self.detail
-            if animated:
-                level = luminance(frequency, self.contrast, elapsed, i * self.phase_step)
-                fill = QColor(level, level, level)
-            elif selected:
-                fill = QColor(BLUE if self.scene == "cue" else GREEN)
-            else:
-                fill = QColor("#99a9bd" if self.scene == "grid" else "#384b64")
-            if selected:
-                gap = size*.055
-                p.setPen(QPen(fill, max(2, size*.026)))
-                p.setBrush(Qt.BrushStyle.NoBrush)
-                p.drawRect(rect.adjusted(-gap, -gap, gap, gap))
-            p.fillRect(rect, fill)
-            ink = "#101927" if selected or self.scene == "grid" else "#d0dbea"
-            self.write(p, rect, f"{i+1:02d}", size*.29, ink)
+            if running:
+                self.frames.append((self.execution, round(elapsed, 6)))
+            self.deadline = now - elapsed + (int(elapsed * self.refresh) + 1) / self.refresh
+            if running:
+                self.deadline = min(self.end, self.deadline)
+            if self.deadline > now:
+                self.frame_timer.start(max(1, ceil(1000 * (self.deadline - now))))
+        view = Scene(self.scene, max(0, elapsed), self.stimuli, self.target,
+                     self.detail if self.scene == "feedback" else None, self.flicker, self.scene in self.moving)
+        try:
+            paint(p, QRectF(self.rect()), view, self.paradigm)
+        except Exception as exc:
+            # Qt would only print it. The console stops the run and shows the message.
+            self.error = self.error or exc
+            self.frame_timer.stop()

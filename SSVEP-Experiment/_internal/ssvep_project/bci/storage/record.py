@@ -9,7 +9,7 @@ import h5py
 
 
 class Record:
-    def __init__(self, root, source, snapshot):
+    def __init__(self, root, source, info, snapshot):
         now = datetime.now().astimezone()
         snapshot = dict(snapshot, started_at=now.isoformat(timespec="seconds"))
         name = now.strftime("%Y%m%d-%H%M%S") + "-" + uuid4().hex[:8]
@@ -19,7 +19,6 @@ class Record:
             self.save("snapshot.json", snapshot)
             self.log = stack.enter_context((self.directory / "events.jsonl").open("x", encoding="utf-8"))
             self.file = stack.enter_context(h5py.File(self.directory / "session.h5", "x"))
-            info = source.info
             self.file.create_group("metadata").attrs.update({
                 "srate": info.rate, "channel_names": ",".join(info.channels),
                 "frequencies": json.dumps(info.frequencies), "unit": info.unit,

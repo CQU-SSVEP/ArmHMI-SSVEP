@@ -11,6 +11,7 @@ from numpy.typing import NDArray
 
 from .parameters import parameters, validate_fields
 from .markers import validate_markers
+from .stimuli import validate_declaration
 
 ROOT = Path(__file__).resolve().parent
 KINDS = ("paradigms", "algorithms", "feedback")
@@ -58,7 +59,10 @@ class Algorithm(Protocol):
 
 
 class Paradigm(Protocol):
-    """Created once per session. Optional timing fields live in CuedParadigm."""
+    """Created once per session. Optional timing fields live in CuedParadigm.
+
+    An optional draw(painter, rect, scene) replaces the participant's picture. See bci.drawing.Scene.
+    """
 
     def after_decision(self, decision) -> Literal["feedback", "running"]: ...
 
@@ -91,6 +95,7 @@ class Registry:
                     validate_fields(spec.get("parameters", {}))
                     if kind == "paradigms":
                         validate_markers(spec.get("markers", {}))
+                        validate_declaration(spec.get("stimuli"))
                     self.entries[key] = spec
                 except (ValueError, OSError) as exc:
                     self.errors.append(f"{path}: {exc}")

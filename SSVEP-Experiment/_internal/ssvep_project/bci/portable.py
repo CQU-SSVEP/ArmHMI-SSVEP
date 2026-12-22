@@ -11,6 +11,7 @@ from . import __version__
 from .markers import marker_table
 from .modules import Registry, module_file
 from .parameters import parameters
+from .stimuli import FIELDS, file_fields
 from .plans import SAMPLES, filter_feedback, selections, sources, validate, write_json
 
 
@@ -21,10 +22,13 @@ class FileRef:
     folder: str
     owner: dict
     key: str
+    nested: bool = False
 
     def set(self, value):
         if self.folder == "signals":
             self.owner["file"] = value
+        elif self.nested:
+            self.owner[self.key] = value
         else:
             self.owner.setdefault("config", {})[self.key] = value
 
@@ -47,6 +51,8 @@ def files(plan, registry):
                 path = module_file(kind, name, value)
                 folder = "models" if kind == "algorithms" else "assets"
                 yield FileRef(f"{kind}/{name}.{key}", path, folder, entry, key)
+        for i, item, key in file_fields(entry.get("config", {})):
+            yield FileRef(f"第 {i} 个刺激的{FIELDS[key]}", Path(item[key]), "assets", item, key, nested=True)
 
 
 def effective_plan(plan, registry):

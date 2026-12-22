@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 
 from .event_ui import table
 from .storage.history import EventLog, STATUS, read_object, recordings
+from .stimuli import target_text
 from .style import BLUE, CENTER, GRID, INK, LINE, MUTED, button, label
 from .values import compact
 
@@ -344,12 +345,12 @@ class History(QDialog):
         rows = []
         for row in r.attempts:
             state = STATUS.get(str(row.get("status")), "未知") + (" · 无效" if row.get("invalid") else "")
-            rows.append([row.get("execution"), row.get("trial"), row.get("attempt"), row.get("target_hz"),
+            rows.append([row.get("execution"), row.get("trial"), row.get("attempt"), target_text(row),
                          state, compact(row.get("decision")), row.get("windows"), row.get("fatigue"),
                          f"[{row.get('start')}, {row.get('end')})"])
-        fill(self.attempts, ["执行", "试次", "尝试", "目标 / Hz", "状态", "判定", "窗口", "疲劳评分", "原始样本区间"], rows, 8)
-        for col, key in [(3, "target_hz"), (7, "fatigue")]:
-            self.attempts.setColumnHidden(col, not any(key in row for row in r.attempts))
+        fill(self.attempts, ["执行", "试次", "尝试", "目标", "状态", "判定", "窗口", "疲劳评分", "原始样本区间"], rows, 8)
+        for col, keys in [(3, ("target_hz", "target")), (7, ("fatigue",))]:
+            self.attempts.setColumnHidden(col, not any(key in row for row in r.attempts for key in keys))
         self.pages.setCurrentIndex(1)
         self.select_attempt()
 

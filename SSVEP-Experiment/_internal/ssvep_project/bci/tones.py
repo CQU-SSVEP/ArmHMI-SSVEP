@@ -4,6 +4,15 @@ import wave
 import numpy as np
 
 
+def duration(path):
+    """Length of a WAV file in seconds. Raises ValueError if Windows could not play it."""
+    try:
+        with wave.open(str(path), "rb") as sound:
+            return sound.getnframes() / sound.getframerate()
+    except (OSError, EOFError, wave.Error, ZeroDivisionError) as exc:
+        raise ValueError(f"无法读取提示音 {path}：{exc}") from exc
+
+
 def tone_file(directory, filename, tone_hz):
     path = directory / filename
     if not path.exists():

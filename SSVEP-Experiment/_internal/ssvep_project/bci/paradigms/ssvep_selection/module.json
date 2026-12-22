@@ -1,8 +1,43 @@
 {
   "id": "ssvep_selection",
   "name": "SSVEP 单次选择",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "requires_frequencies": true,
+  "stimuli": {
+    "label": "刺激目标",
+    "fields": [
+      "image",
+      "hz",
+      "phase_deg",
+      "code"
+    ],
+    "default": [
+      {
+        "name": "左",
+        "image": "@icon/arrow_left",
+        "hz": 9.25,
+        "phase_deg": 0
+      },
+      {
+        "name": "右",
+        "image": "@icon/arrow_right",
+        "hz": 11.25,
+        "phase_deg": 0
+      },
+      {
+        "name": "上",
+        "image": "@icon/arrow_up",
+        "hz": 13.25,
+        "phase_deg": 0
+      },
+      {
+        "name": "下",
+        "image": "@icon/arrow_down",
+        "hz": 10.75,
+        "phase_deg": 0
+      }
+    ]
+  },
   "parameters": {
     "cue_s": {
       "type": "float",
@@ -10,6 +45,14 @@
       "help": "开始闪烁前，蓝框提示目标的时长",
       "default": 0,
       "min": 0,
+      "max": 120
+    },
+    "active_s": {
+      "type": "float",
+      "label": "刺激时长 / s",
+      "help": "每个试次闪烁多久。回放文件时以文件长度为准",
+      "default": 4,
+      "min": 0.5,
       "max": 120
     },
     "rest_s": {
@@ -56,6 +99,14 @@
       "default": 0,
       "min": -360,
       "max": 360
+    },
+    "repeats": {
+      "type": "int",
+      "label": "每目标次数",
+      "help": "一组里每个目标出现几次",
+      "default": 1,
+      "min": 1,
+      "max": 100
     }
   }
 }

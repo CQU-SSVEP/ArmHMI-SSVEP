@@ -1,3 +1,3 @@
 """Independent, offline-only experiment runner. No portable launcher or device settings."""
 
-__version__ = "0.8.0"
+__version__ = "0.9.0"
