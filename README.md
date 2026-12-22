@@ -8,13 +8,15 @@
 
 ![首页列出方案、本机设备和最近实验](docs/home.png)
 
-已配置独立环境的开发机上，双击 [启动离线闭环.cmd](启动离线闭环.cmd) 打开首页，双击一个方案。方案页左侧集中了数据、试次安排、试次流程、算法和反馈的全部设置。点“试跑”检查一个试次，点“开始实验…”按组数和顺序自动跑完全部试次。被试屏幕、机械臂和 Recorder 在首页“设备设置…”配置一次。此入口使用文件回放或模拟信号，默认不向外设发送。
+在 [Releases](https://github.com/CQU-SSVEP/ArmHMI-SSVEP/releases) 下载压缩包，解压后双击 **脑机实验平台.exe** 打开首页，不需要安装 Python。开发者可在配好独立环境后双击 [启动离线闭环.cmd](启动离线闭环.cmd) 从源码运行。打包方法见 [release/README.md](release/README.md)。
+
+在首页双击一个方案。方案页左侧集中了数据、试次安排、试次流程、算法和反馈的全部设置。点“试跑”检查一个试次，点“开始实验…”按组数和顺序自动跑完全部试次。被试屏幕、机械臂和 Recorder 在首页“设备设置…”配置一次。此入口使用文件回放或模拟信号，默认不向外设发送。
 
 ![正式实验的运行页](docs/run.png)
 
 - **用代码写方案**　方案是一个 JSON 文件，可用文本编辑器或 AI 直接写，保存后界面自动载入。见[用代码编写方案](SSVEP-Experiment/_internal/ssvep_project/bci/README.md#用代码编写方案)。
 - **运行页**　显示第几组第几个试次、剩余时间、信号和两端记录状态。只有暂停和中止：刺激中暂停即作废，继续时重做本试次。
-- **仿真机械臂**　反馈选“机械臂指令”，设备设置选“仿真机械臂（MuJoCo）”后，判定结果驱动 [`mujoco_arm`](SSVEP-Experiment/_internal/ssvep_project/mujoco_arm/README.md) 中的 Panda 仿真。`mujoco` 需装在独立环境，见[安装仿真机械臂](SSVEP-Experiment/_internal/ssvep_project/bci/README.md#安装仿真机械臂)。
+- **仿真机械臂**　反馈选“机械臂指令”，设备设置选“仿真机械臂（MuJoCo）”后，判定结果驱动 [`mujoco_arm`](SSVEP-Experiment/_internal/ssvep_project/mujoco_arm/README.md) 中的 Panda 仿真。exe 已自带；从源码运行时 `mujoco` 需装在独立环境，见[安装仿真机械臂](SSVEP-Experiment/_internal/ssvep_project/bci/README.md#安装仿真机械臂)。
 - **Recorder 连接检查**　在设备设置中检查 Recorder 是否在转发数据。实时采集尚未接入。
 
 **换电脑运行**　点击“更多 → 导出方案到其他电脑”，复制整个目录，在目标电脑打开 `experiment.json` 并执行“实验前检查”。模型与素材按模块声明收集，外部原始信号默认不复制。详见[迁移实验方案](SSVEP-Experiment/_internal/ssvep_project/bci/README.md#迁移实验方案)。

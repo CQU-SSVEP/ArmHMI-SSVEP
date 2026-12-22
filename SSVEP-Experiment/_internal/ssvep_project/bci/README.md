@@ -256,6 +256,8 @@ Set-Location .\SSVEP-Experiment\_internal\ssvep_project
 
 ## 首次配置
 
+只使用、不开发时，下载免安装的 exe 即可，见[使用手册](../../../../docs/manual/使用手册.md)。以下为从源码运行的方法。
+
 本开发副本已配置独立的 `.venv`。在其他开发副本首次使用时，从仓库根目录用 Python 3.11 或 3.12 创建环境。以下为 PowerShell 示例，勿覆盖已有环境。
 
 ```powershell
