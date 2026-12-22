@@ -161,7 +161,7 @@ class PlanEditor(QDialog):
         main.setSpacing(10)
         self.count = label("", 16, INK, True)
         main.addWidget(self.count)
-        main.addWidget(label("每组按这个列表进行。组数和是否打乱顺序在方案页“试次安排”中设置。", 13, MUTED))
+        main.addWidget(label("每组按这个列表进行。组数和是否打乱顺序在任务页“试次安排”中设置。", 13, MUTED))
         self.listing = QListWidget()
         main.addWidget(self.listing, 1)
         tools = QHBoxLayout()
@@ -197,7 +197,7 @@ class PlanEditor(QDialog):
         needs_grid = (self.registry.requires_frequencies("algorithms", algorithm) or
                       self.registry.requires_frequencies("paradigms", paradigm))
         self.simulate_button.setEnabled(not needs_grid)
-        self.simulate_button.setToolTip("模拟信号不含候选频率，可直接在首页选择模拟方案。" if needs_grid
+        self.simulate_button.setToolTip("模拟信号不含候选频率。可在首页用“连续解码”模板新建任务。" if needs_grid
                                         else "配置模拟信号")
         main.addWidget(divider())
         footer = QHBoxLayout()

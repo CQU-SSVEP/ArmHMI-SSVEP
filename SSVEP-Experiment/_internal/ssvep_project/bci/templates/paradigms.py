@@ -1,4 +1,4 @@
-"""复用准备组件和目标提示，按方案决定确认后是否继续取窗，并自己画提示画面。"""
+"""复用准备组件和目标提示，按任务决定确认后是否继续取窗，并自己画提示画面。"""
 from bci.components import CuedParadigm
 from bci.drawing import write
 from bci.modules import Paradigm, SignalInfo

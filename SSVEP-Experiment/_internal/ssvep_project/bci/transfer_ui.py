@@ -34,13 +34,13 @@ class ExportDialog(QDialog):
         super().__init__(parent)
         self.plan = plan
         self.registry = parent.registry
-        self.setWindowTitle("导出方案到其他电脑")
+        self.setWindowTitle("导出任务到其他电脑")
         self.setMinimumWidth(510)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 22, 24, 20)
         layout.setSpacing(14)
-        layout.addWidget(label("导出方案到其他电脑", 16, INK, True))
-        steps = label("把导出的目录复制到另一台电脑，再用“更多 → 打开方案”选择其中的 experiment.json。", 13, MUTED)
+        layout.addWidget(label("导出任务到其他电脑", 16, INK, True))
+        steps = label("把导出的目录复制到另一台电脑，再用首页的“打开已有文件…”选择其中的 experiment.json。", 13, MUTED)
         steps.setWordWrap(True)
         layout.addWidget(steps)
         panel = QFrame()
@@ -64,7 +64,7 @@ class ExportDialog(QDialog):
                 resources.add((ref.folder, ref.path))
             elif ref.path.parent != SAMPLES:
                 external.add(ref.path)
-        summary = label(f"方案配置   ·   版本信息   ·   {len(resources)} 个模型或素材文件", 14, INK, True)
+        summary = label(f"任务配置   ·   版本信息   ·   {len(resources)} 个模型或素材文件", 14, INK, True)
         summary.setToolTip("\n".join(sorted(str(path) for _, path in resources)))
         layout.addWidget(summary)
         self.include = Check(f"一同复制外部信号文件（{len(external)} 个）")
@@ -99,6 +99,6 @@ class ExportDialog(QDialog):
             self.path = export_plan(self.plan, Path(folder) / name, self.registry,
                                     include_signals=self.include.isChecked())
         except (OSError, ValueError) as exc:
-            QMessageBox.warning(self, "无法导出方案", str(exc))
+            QMessageBox.warning(self, "无法导出任务", str(exc))
             return
         self.accept()

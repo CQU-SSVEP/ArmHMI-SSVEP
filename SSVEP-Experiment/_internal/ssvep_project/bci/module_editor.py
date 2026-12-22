@@ -137,7 +137,7 @@ def show_check(report, parent):
     if report["modules"]:
         layout.addWidget(panel)
     info = report["provenance"]
-    identity = label(f"方案 {info['revision'][:12]}   ·   平台 v{info['platform']}   ·   "
+    identity = label(f"任务 {info['revision'][:12]}   ·   平台 v{info['platform']}   ·   "
                      f"{len(info['files'])} 个模型或素材文件", 13, INK, True)
     identity.setToolTip("\n".join(f"{k} · {v['name']} · {v['sha256']}" for k, v in info["files"].items()))
     layout.addWidget(identity)

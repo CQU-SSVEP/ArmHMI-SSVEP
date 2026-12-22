@@ -1,10 +1,13 @@
 """Operator plots. They only read a session and never advance it."""
+from functools import partial
+
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import QWidget
+from PySide6.QtCore import QObject, QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QActionGroup, QColor, QPainter, QPen, QPolygonF
+from PySide6.QtWidgets import QMenu, QPushButton, QWidget
 from shiboken6 import Shiboken
 
+from .display_filter import NOTE, PRESETS, DisplayFilter, LiveFilter
 from .style import BLUE, CENTER, GRID, INK, LINE, MUTED, SELECTED, WINDOW, text_font
 
 LEFT = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
@@ -28,11 +31,86 @@ def tick_step(span, count):
     return next(base * k for k in (1, 2, 5, 10) if base * k >= rough * .999)
 
 
+class LiveDisplay(QObject):
+    """How a running signal is drawn. The plan page and the run page share one, so a choice carries over."""
+    changed = Signal()
+    SPANS = (10, 5, 2)  # seconds, at most what a session keeps for display
+    GAINS = (.5, 1, 2, 4, 8)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.filter = DisplayFilter()
+        self.seconds, self.gain = self.SPANS[0], 1
+
+    def set(self, **values):
+        for name, value in values.items():
+            setattr(self, name, value)
+        self.changed.emit()
+
+    def step(self, name, choices, by):
+        place = choices.index(getattr(self, name)) + by
+        if 0 <= place < len(choices):
+            self.set(**{name: choices[place]})
+
+    def text(self):
+        low, high = self.filter.low, self.filter.high
+        band = next((name for name, *band in PRESETS if band == [low, high]), f"{low or 0:g}～{high or '∞'} Hz")
+        parts = [band] if low or high else []
+        return "，".join(parts + ["去 50 Hz"] * self.filter.notch)
+
+    def button(self):
+        """A menu that names the active filter, so that a filtered picture is never taken for the raw signal."""
+        control = QPushButton()
+        control.setObjectName("link")
+        control.setProperty("menu", "true")
+        control.setAutoDefault(False)
+        control.setToolTip(NOTE + "。\n实时滤波后的波形会比信号晚几十毫秒。\n在波形上滚动可改变时间范围，按住 Ctrl 滚动可改变幅度。")
+        menu = QMenu(control)
+        checks = []
+
+        def choices(title, items, current, choose):
+            menu.addSeparator()
+            menu.addAction(title).setEnabled(False)
+            group = QActionGroup(menu)
+            for name, value in items:
+                action = menu.addAction("    " + name)
+                action.setCheckable(True)
+                group.addAction(action)
+                action.triggered.connect(partial(choose, value))
+                checks.append((action, current, value))
+
+        choices("滤波", [(name, (low, high)) for name, low, high in PRESETS],
+                lambda: (self.filter.low, self.filter.high),
+                lambda band, _=None: self.set(filter=DisplayFilter(*band, self.filter.notch)))
+        notch = menu.addAction("    去 50 Hz 工频")
+        notch.setCheckable(True)
+        notch.triggered.connect(lambda on: self.set(filter=DisplayFilter(self.filter.low, self.filter.high, on)))
+        checks.append((notch, lambda: self.filter.notch, True))
+        choices("时间范围", [(f"最近 {n} 秒", n) for n in self.SPANS], lambda: self.seconds,
+                lambda n, _=None: self.set(seconds=n))
+        choices("幅度", [("自动" if n == 1 else f"自动 × {n:g}", n) for n in self.GAINS], lambda: self.gain,
+                lambda n, _=None: self.set(gain=n))
+        control.setMenu(menu)
+
+        def show():
+            for action, current, value in checks:
+                action.setChecked(current() == value)
+            active = self.text()
+            control.setText(f"显示：{active}" if active else "显示")
+
+        self.changed.connect(show)
+        show()
+        return control
+
+
 class Waveform(QWidget):
     """Every channel on one time axis and one gain, like a paper EEG record."""
-    def __init__(self):
+    def __init__(self, display=None):
         super().__init__()
         self.setMinimumHeight(150)
+        self.display = display or LiveDisplay(self)
+        self.display.changed.connect(self.update)
+        self.live = None
         self.session = None
         self.window = None
         self.hint = "点击“试跑”，这里会显示各通道信号"
@@ -53,7 +131,7 @@ class Waveform(QWidget):
         names = s.info.channels[:s.trace.shape[1]]
         margin = min(96, 18 + max(metrics.horizontalAdvance(name) for name in names))
         plot = QRectF(margin, 22, max(1, self.width() - margin - 20), max(1, self.height() - 22 - 26))
-        span = min(s.total, s.trace_limit)
+        span = max(1, min(s.total, s.trace_limit, round(self.display.seconds * s.rate)))
         first = max(0, s.position - span)
 
         def at(sample):
@@ -80,6 +158,30 @@ class Waveform(QWidget):
             self.draw_mark(p, plot, at(end), f"确认 {answer[:16]}{unit}", Qt.PenStyle.SolidLine)
         p.end()
 
+    def filtered(self, s):
+        """The session's preview, or a filtered copy that only this picture uses."""
+        if not self.display.filter:
+            self.live = None
+            return s.trace
+        key = (s.execution, self.display.filter)
+        fresh = s.position - self.live_position if self.live and self.live_key == key and self.live_session is s else -1
+        if not 0 <= fresh < len(s.trace):
+            self.live, self.live_key, self.live_session = LiveFilter(self.display.filter, s.rate, s.trace[0]), key, s
+            self.live_trace = self.live(s.trace)
+        elif fresh:
+            self.live_trace = np.concatenate([self.live_trace, self.live(s.trace[-fresh:])])[-s.trace_limit:]
+        self.live_position = s.position
+        return self.live_trace
+
+    def wheelEvent(self, event):
+        turn = event.angleDelta().y()
+        if not self.session or not turn:
+            event.ignore()
+        elif event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            self.display.step("gain", self.display.GAINS, 1 if turn > 0 else -1)
+        else:
+            self.display.step("seconds", self.display.SPANS, 1 if turn > 0 else -1)
+
     def draw_time(self, p, plot, start, duration):
         step = tick_step(duration, max(2, plot.width() // 90))
         digits = 0 if step >= 1 else int(np.ceil(-np.log10(step) - 1e-9))
@@ -93,7 +195,12 @@ class Waveform(QWidget):
         p.drawText(QRectF(4, plot.bottom() + 4, plot.left() - 22, 18), LEFT, "秒")
 
     def draw_traces(self, p, plot, s, first, span, names):
-        trace = s.trace
+        try:
+            trace = self.filtered(s)[-span:]
+        except ValueError as exc:  # this band does not exist at the signal's sampling rate
+            p.setPen(QColor(MUTED))
+            p.drawText(plot, CENTER, f"无法按所选范围滤波显示 · {exc}")
+            return
         stride = max(1, int(len(trace) // max(1, 2 * plot.width())))
         # Keep the same samples selected while the view scrolls, otherwise the curve shimmers.
         offset = -(s.position - len(trace)) % stride
@@ -110,7 +217,7 @@ class Waveform(QWidget):
         data -= data.mean(axis=0)
         reach = np.ptp(data, axis=0)
         # One gain for all channels. The median keeps a single noisy electrode from flattening the rest.
-        gain = row / (1.2 * np.median(reach) or reach.max() or 1.)
+        gain = self.display.gain * row / (1.2 * np.median(reach) or reach.max() or 1.)
         xs = (np.arange(len(data)) * stride + s.position - len(trace) + offset - first) * plot.width() / span + plot.left()
         p.save()
         p.setClipRect(plot)

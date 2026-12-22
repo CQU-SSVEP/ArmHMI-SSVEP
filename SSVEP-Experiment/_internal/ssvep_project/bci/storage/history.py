@@ -15,6 +15,7 @@ STATUS = {"complete": "已完成", "failed": "失败", "stopped": "提前结束"
           "interrupted": "中断", "replaced": "重做前", "skipped": "跳过",
           "incomplete": "记录不全"}
 MARKS = {"marker", "source_marker", "annotation"}
+FILTER_LIMIT = 8_000_000  # values filtered for one view
 
 
 def read_object(path):
@@ -99,8 +100,8 @@ class Recording:
                 if any(segment.get(k) != row.get(k) for k in keys):
                     raise ValueError("执行区间与信号文件不一致")
 
-    def waveform(self, row, channel, event=None, limit=2400):
-        """Read one channel in the current execution only. Windows use local offsets."""
+    def focus(self, row, event=None):
+        """The raw samples of an execution that an event refers to, and a cursor. Windows use local offsets."""
         left, right = row["start"], row["end"]
         cursor = None
         if event and "start" in event and "end" in event:
@@ -113,10 +114,28 @@ class Recording:
                 raise ValueError("事件超出本次执行")
             radius = max(1, round(self.rate))
             left, right = max(left, cursor - radius), min(right, cursor + radius)
+        return left, right, cursor
+
+    def segment(self, row, left, right, channels, limit=2400, display=None):
+        """Samples for the screen: their positions and [samples, channels]. Never reads outside the execution.
+
+        display is a DisplayFilter. It changes only what is returned, the file is opened read only.
+        """
+        if not row["start"] <= left < right <= row["end"]:
+            raise ValueError("显示范围超出本次执行")
         stride = max(1, (right - left + limit - 1) // limit)
         with h5py.File(self.h5, "r") as file:
-            values = file["raw_eeg"][left:right:stride, channel]
-        return left, right, cursor, values
+            data = file["raw_eeg"]
+            if not display:
+                values = data[left:right:stride][:, channels]
+            else:
+                if (right - left) * data.shape[1] > FILTER_LIMIT:
+                    raise ValueError("这段信号太长，请先放大再滤波")
+                margin = display.margin(self.rate)
+                start = max(row["start"], left - margin)
+                values = data[start:min(row["end"], right + margin)][:, channels]
+                values = display.zero_phase(values, self.rate)[left - start:right - start:stride]
+        return np.arange(left, right, stride), values
 
     def replay_issue(self, row, *, signal_only=False):
         if not row:
@@ -126,7 +145,7 @@ class Recording:
             return "此执行没有可回放的信号"
         if not signal_only:
             if not self.plan:
-                return "缺少方案快照，可仅载入信号"
+                return "缺少任务快照，可仅载入信号"
             if self.plan.get("algorithm") and available < self.snapshot.get("width", 0):
                 return "信号不足一个预测窗口，仍可查看或仅载入信号"
         return ""

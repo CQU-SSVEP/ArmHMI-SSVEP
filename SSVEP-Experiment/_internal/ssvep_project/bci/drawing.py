@@ -50,6 +50,8 @@ def write(painter, rect, message, size, color=TEXT, fit=False):
         width = QFontMetricsF(font).horizontalAdvance(message)
         if width > rect.width():
             font.setPixelSize(max(6, int(font.pixelSize() * rect.width() / width)))
+    if font.pixelSize() * painter.worldTransform().m22() < 6:
+        return  # unreadable in a small picture of the screen
     painter.setFont(font)
     painter.setPen(QColor(color))
     painter.drawText(rect, CENTER if fit else CENTER | Qt.TextFlag.TextWrapAnywhere, message)

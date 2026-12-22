@@ -3,17 +3,18 @@ import json
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QPointF, Qt, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPainterPath
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QLineEdit, QMessageBox,
-    QPlainTextEdit, QPushButton, QSizePolicy, QSpinBox, QStackedWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QPlainTextEdit, QPushButton, QSizePolicy, QSpinBox, QSplitter, QStackedWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from .event_ui import table
+from .signal_view import SignalView
 from .storage.history import EventLog, STATUS, read_object, recordings
 from .stimuli import target_text
-from .style import BLUE, CENTER, GRID, INK, LINE, MUTED, button, label
+from .style import CENTER, INK, MUTED, button, label
 from .values import compact
 
 PAGE = 100
@@ -91,49 +92,6 @@ def event_cells(row, kind, i, e):
             e.get("status") or compact(e.get("value"))]
 
 
-class Plot(QWidget):
-    """Display a bounded signal segment or sampled prediction series."""
-    def __init__(self):
-        super().__init__()
-        self.setMinimumHeight(88)
-        self.values = []
-        self.empty = ""
-
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.fillRect(self.rect(), QColor("white"))
-        p.setPen(QColor(LINE))
-        p.drawRect(self.rect().adjusted(0, 0, -1, -1))
-        p.setPen(QColor(MUTED))
-        if not len(self.values):
-            p.drawText(self.rect(), CENTER, self.empty)
-            return
-        w, h = self.width() - 96, self.height() - 42
-        ys = np.asarray(self.values, dtype=float)
-        low, high = float(ys.min()), float(ys.max())
-        p.drawText(10, 19, f"{high:.6g}")
-        p.drawText(10, h + 15, f"{low:.6g}")
-        p.drawText(75, h + 34, self.first)
-        p.drawText(75 + w - p.fontMetrics().horizontalAdvance(self.last), h + 34, self.last)
-        p.setPen(QColor(GRID))
-        for step in (0, .5, 1):
-            p.drawLine(75, int(13+h*step), 75+w, int(13+h*step))
-        path = QPainterPath()
-        for i, value in enumerate(ys):
-            x = 75 + w * i / max(len(ys)-1, 1)
-            y = 13 + h * ((high-value)/(high-low) if high > low else .5)
-            (path.lineTo if i else path.moveTo)(QPointF(x, y))
-        p.setPen(QColor(BLUE))
-        p.drawPath(path)
-        if len(ys) == 1:
-            p.drawEllipse(path.currentPosition(), 3, 3)
-        if self.cursor is not None:
-            x = int(75 + w*self.cursor)
-            p.setPen(QColor(INK))
-            p.drawLine(x, 8, x, h+18)
-
-
 class History(QDialog):
     def __init__(self, root, parent=None, selected=None):
         super().__init__(parent)
@@ -179,7 +137,7 @@ class History(QDialog):
         layout.addLayout(header)
         filters = QHBoxLayout()
         self.query = QLineEdit()
-        self.query.setPlaceholderText("搜索方案、被试、日期、算法或记录编号")
+        self.query.setPlaceholderText("搜索任务、被试、日期、算法或记录编号")
         self.query.setClearButtonEnabled(True)
         filters.addWidget(self.query, 1)
         self.state = QComboBox()
@@ -201,6 +159,10 @@ class History(QDialog):
         footer.addWidget(self.hint, 1)
         self.folder = button("打开目录", self.open_folder)
         footer.addWidget(self.folder)
+        self.analyse = button("数据分析", self.open_analysis, symbol="chart")
+        self.analyse.setToolTip("统计这个任务各场实验的正确率和频谱")
+        self.analyse.setVisible(hasattr(self.parent(), "open_analysis"))
+        footer.addWidget(self.analyse)
         self.review = button("查看记录", self.open_run, True)
         footer.addWidget(self.review)
         layout.addLayout(footer)
@@ -229,7 +191,7 @@ class History(QDialog):
             rows.append([r.date or "—", r.subject, r.name, r.algorithm, STATUS.get(r.status, "未知"),
                          f"{info.get('valid_trials', '—')} / {info.get('planned', '—')}",
                          info.get("windows"), r.snapshot.get("version")])
-        fill(self.sessions, ["记录时间", "被试", "实验方案", "算法", "状态", "有效 / 计划", "预测窗", "平台"], rows, 2)
+        fill(self.sessions, ["记录时间", "被试", "实验任务", "算法", "状态", "有效 / 计划", "预测窗", "平台"], rows, 2)
         self.count.setText(f"  {len(rows)} / {len(self.runs)} 场")
         self.select_run()
 
@@ -238,6 +200,7 @@ class History(QDialog):
         enabled = 0 <= i < len(self.visible)
         self.review.setEnabled(enabled)
         self.folder.setEnabled(enabled)
+        self.analyse.setEnabled(enabled)
         if enabled:
             record = self.visible[i]
             self.hint.setText(" · ".join(record.issues) or record.directory.name)
@@ -245,6 +208,11 @@ class History(QDialog):
         else:
             self.hint.setText("没有匹配的记录" if self.runs else "暂无记录。可选择其他输出目录或单次记录目录。")
             self.hint.setToolTip(str(self.root))
+
+    def open_analysis(self):
+        directory = self.visible[self.sessions.currentRow()].directory
+        self.accept()
+        self.parent().open_analysis(directory, self.root)
 
     def open_folder(self):
         record = self.visible[self.sessions.currentRow()]
@@ -265,7 +233,16 @@ class History(QDialog):
         self.attempts = table([])
         self.attempts.setMinimumHeight(88)
         self.attempts.itemSelectionChanged.connect(self.select_attempt)
-        layout.addWidget(self.attempts, 5)
+        # Drag the lines between the parts to give the waveform more room.
+        parts = QSplitter(Qt.Orientation.Vertical)
+        parts.setChildrenCollapsible(False)
+        parts.setHandleWidth(9)
+        layout.addWidget(parts, 1)
+        parts.addWidget(self.attempts)
+        middle = QWidget()
+        column = QVBoxLayout(middle)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(8)
         actions = QHBoxLayout()
         self.category = QComboBox()
         self.category.currentIndexChanged.connect(self.first_page)
@@ -277,30 +254,27 @@ class History(QDialog):
         actions.addStretch()
         self.event_info = button("事件详情", self.show_event)
         actions.addWidget(self.event_info)
-        layout.addLayout(actions)
+        column.addLayout(actions)
         self.events = table([])
         self.events.setMinimumHeight(88)
         self.events.itemSelectionChanged.connect(self.draw)
         self.events.doubleClicked.connect(self.show_event)
-        layout.addWidget(self.events, 6)
-        graph = QHBoxLayout()
-        self.channel = QComboBox()
-        self.channel.currentIndexChanged.connect(self.draw)
-        graph.addWidget(self.channel)
-        self.interval = label("", 13, MUTED)
-        self.interval.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        graph.addWidget(self.interval, 1)
-        graph.addWidget(button("整段波形", self.overview))
-        layout.addLayout(graph)
-        self.plot = Plot()
-        layout.addWidget(self.plot, 5)
+        column.addWidget(self.events)
+        parts.addWidget(middle)
+        self.view = SignalView(on_whole=self.overview)
+        self.channel = self.view.channel
+        self.view.channel_changed.connect(self.draw)
+        parts.addWidget(self.view)
+        for i, share in enumerate((150, 210, 260)):
+            parts.setStretchFactor(i, share)
+        parts.setSizes([150, 210, 260])
         footer = QHBoxLayout()
         self.message = label("", 13, MUTED)
         self.message.setWordWrap(True)
         footer.addWidget(self.message, 1)
         self.raw = button("仅载入信号", lambda: self.prepare(True))
         self.replay = button("载入回放", lambda: self.prepare(False), True)
-        self.replay.setToolTip("将所选执行和原方案载入控制台。开始后另存新记录。")
+        self.replay.setToolTip("将所选执行和原任务载入控制台。开始后另存新记录。")
         footer.addWidget(self.raw)
         footer.addWidget(self.replay)
         layout.addLayout(footer)
@@ -372,22 +346,17 @@ class History(QDialog):
             if offsets:
                 self.category.addItem(f"{name}  ·  {len(offsets)}", key)
         self.category.blockSignals(False)
-        self.channel.blockSignals(True)
-        self.channel.clear()
-        if available:
-            for index, name in enumerate(self.record.channels):
-                self.channel.addItem(f"信号  ·  {name}", index)
+        outputs = []
         if self.offsets["prediction"]:
             try:
                 head = next(self.log.read(self.offsets["prediction"][:1])).get("value")
             except ERRORS:
                 head = None
             if isinstance(head, list) and all(isinstance(x, (int, float)) for x in head):
-                for j in range(len(head)):
-                    self.channel.addItem(f"输出  ·  第 {j+1} 维", -j-1)
+                outputs = [(f"输出  ·  第 {j+1} 维", -j-1) for j in range(len(head))]
             elif isinstance(head, (int, float)):
-                self.channel.addItem("输出  ·  预测值", -1)
-        self.channel.blockSignals(False)
+                outputs = [("输出  ·  预测值", -1)]
+        self.view.set_channels(self.record.channels if available else (), outputs)
         self.first_page()
 
     def first_page(self):
@@ -424,52 +393,48 @@ class History(QDialog):
         if i >= 0:
             details(self, "事件详情", self.items[i])
 
+    @property
+    def plot(self):
+        return self.view.stack.currentWidget()
+
     def overview(self):
         self.events.setCurrentCell(-1, -1)
-        if (self.channel.currentData() or 0) < 0:
+        if not self.view.shows_signal:
             self.channel.setCurrentIndex(0)
         self.draw()
 
     def draw(self):
-        plot = self.plot
         i = self.events.currentRow()
         event = self.items[i] if i >= 0 else None
         self.event_info.setEnabled(event is not None)
-        r = self.record
-        index = self.channel.currentData()
-        plot.values, plot.cursor = [], None
-        plot.empty = "此执行没有可查看的信号"
-        self.interval.setText("")
+        r, view = self.record, self.view
         try:
-            if index is not None and index >= 0:
-                left, right, cursor, values = r.waveform(self.row, index, event)
-                plot.values = values
-                plot.first, plot.last = f"{left/r.rate:.3f} s", f"{right/r.rate:.3f} s"
-                if cursor is not None and right > left:
-                    plot.cursor = (cursor-left)/(right-left)
-                sampled = "   ·   抽样预览" if right - left > len(values) else ""
-                self.interval.setText(f"原始样本 [{left}, {right})   ·   {r.rate:g} Hz   ·   {r.unit}{sampled}")
-            elif index is not None:
-                offsets = self.offsets["prediction"]
-                n = len(offsets)
-                if index != self.trend_index:
-                    positions = np.linspace(0, n - 1, min(n, 2400), dtype=int)
-                    for e in self.log.read(offsets[j] for j in positions):
-                        value = e["value"]
-                        plot.values.append(float(value[-index-1] if isinstance(value, list) else value))
-                    self.trend_index, self.trend = index, plot.values
-                plot.values = self.trend
-                plot.first, plot.last = "第 1 窗", f"第 {n} 窗"
-                if event and self.category.currentData() == "prediction":
-                    plot.cursor = ((self.pager.value()-1)*PAGE+i) / max(1, len(offsets)-1)
-                sampled = "   ·   抽样预览" if n > len(plot.values) else ""
-                self.interval.setText(f"本次执行   ·   共 {n} 个预测窗口{sampled}")
-            if not np.isfinite(plot.values).all():
-                raise ValueError("存在非有限数值")
+            if view.index is None:
+                view.show_nothing("此执行没有可查看的信号")
+            elif view.shows_signal:
+                left, right, cursor = r.focus(self.row, event)
+                span = (left, right) if event and cursor is None else None
+                view.show_execution(r, self.row, span, cursor, (left, right))
+            else:
+                self.draw_trend(view.index, event, i)
         except ERRORS as exc:
-            plot.values = []
-            plot.empty = f"无法显示 · {exc}"
-        plot.update()
+            view.show_nothing(f"无法显示 · {exc}")
+
+    def draw_trend(self, index, event, i):
+        offsets = self.offsets["prediction"]
+        n = len(offsets)
+        if index != self.trend_index:
+            positions = np.linspace(0, n - 1, min(n, 2400), dtype=int)
+            values = [e["value"] for e in self.log.read(offsets[j] for j in positions)]
+            self.trend = [float(v[-index-1] if isinstance(v, list) else v) for v in values]
+            if not np.isfinite(self.trend).all():
+                raise ValueError("存在非有限数值")
+            self.trend_index = index
+        cursor = None
+        if event and self.category.currentData() == "prediction":
+            cursor = ((self.pager.value()-1)*PAGE+i) / max(1, n-1)
+        sampled = "   ·   抽样预览" if n > len(self.trend) else ""
+        self.view.show_trend(self.trend, "第 1 窗", f"第 {n} 窗", cursor, f"本次执行   ·   共 {n} 个预测窗口{sampled}")
 
     def show_info(self):
         r = self.record
@@ -477,7 +442,7 @@ class History(QDialog):
         if self.performance:
             info["运行性能"] = self.performance
         info["本次执行"] = self.row
-        info["方案快照"] = r.snapshot
+        info["任务快照"] = r.snapshot
         details(self, "运行信息", info)
 
     def prepare(self, signal_only):

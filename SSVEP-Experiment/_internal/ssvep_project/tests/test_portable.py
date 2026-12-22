@@ -165,7 +165,7 @@ class PortableTests(unittest.TestCase):
         data = load(path)
         data["algorithm"]["config"]["weights"] = "@plan/../private"
         path.write_text(json.dumps(data), encoding="utf-8")
-        with self.assertRaisesRegex(ValueError, "方案目录"):
+        with self.assertRaisesRegex(ValueError, "任务目录"):
             read_plan(path)
 
 

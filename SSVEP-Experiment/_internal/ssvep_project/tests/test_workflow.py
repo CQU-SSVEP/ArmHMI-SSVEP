@@ -4,6 +4,7 @@ No Recorder, network peer or visible window: Recorder is a local test socket and
 One test drives the real MuJoCo physics without a viewer; it is skipped where mujoco is not installed.
 """
 from contextlib import nullcontext
+from datetime import datetime
 import json
 import os
 import sys
@@ -12,22 +13,25 @@ import types
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 import numpy as np
+from PySide6.QtCore import Qt
 from PySide6.QtNetwork import QHostAddress, QTcpServer
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QMessageBox
 
 from tests.qt_case import QtCase
 
-from bci.app import Console
+from bci.app import Console, find_manual
 from bci.arm import ArmOutput, simulation_ready
 from bci.devices.recorder import RecorderCheck
-from bci.home import NewPlanDialog
+from bci.home import TEMPLATES, when
 from bci.local import DEFAULTS, read_local, remember_plan, save_local
-from bci.plans import (BUILTIN_PLANS, DEMO_PLAN, SCHEDULE, expand, read_plan, save_plan, schedule, set_schedule,
+from bci.plans import (DEMO_PLAN, SCHEDULE, expand, read_plan, save_plan, schedule, set_schedule,
                        set_sources, sources, validate, write_json)
 from bci.session import Session
 
@@ -512,7 +516,7 @@ class HomeAndFileTest(QtCase):
         ui = self.console()
         self.assertEqual(ui.page, "home")
         names = [ui.home.plans.item(row, 0).text() for row in range(ui.home.plans.rowCount())]
-        self.assertEqual(len(names), len(BUILTIN_PLANS) + 3)
+        self.assertEqual(len(names), 3)  # templates are not tasks
         self.assertIn("预实验", names)
         self.assertIn("别处的方案", names)
         broken = names.index("broken")
@@ -531,22 +535,171 @@ class HomeAndFileTest(QtCase):
         self.assertEqual(ui.home.records.rowCount(), 1)
         self.assertEqual(ui.home.records.item(0, 2).text(), "试跑")
 
-    def test_new_plan_copies_a_template_into_the_library(self):
+    def finish(self, ui):
+        for _ in range(2000):
+            if not ui.timer.isActive():
+                break
+            if ui.session.pending:
+                ui.session.pending.result(timeout=10)
+            ui.tick()
+        self.assertTrue(ui.session.done)
+
+    def task(self, name, source=DEMO_PLAN, **changes):
+        plan = dict(read_plan(source), name=name, **changes)
+        path = self.root / "plans" / f"{name}.json"
+        save_plan(plan, path)
+        return path.resolve()
+
+    def test_template_becomes_a_task_when_it_is_saved(self):
         ui = self.console()
+        self.assertEqual((ui.home.plans.rowCount(), ui.home.list.currentIndex()), (0, 1))
+        self.assertTrue(ui.home.detail.isHidden())
+        ui.show()
+        ui.home.create.click()
+        self.assertTrue(ui.home.templates.isVisible())
+        self.assertEqual(len(ui.home.templates.items), len(TEMPLATES))
+        self.assertFalse(any(item.view.pixmap().isNull() for item in ui.home.templates.items))
+        QTest.keyClick(ui.home.templates, Qt.Key.Key_Return)
+        self.assertFalse(ui.home.templates.isVisible())
+        self.assertEqual((ui.page, ui.plan_path, ui.plan["name"]), ("plan", None, "未命名 SSVEP 任务"))
+        self.assertIn("从模板新建", ui.place.text())
+        self.assertEqual(ui.name_edit.selectedText(), "未命名 SSVEP 任务")
+        ui.save()  # without a name nothing is written
+        self.assertFalse((self.root / "plans").exists())
+        self.assertIn("起个名字", ui.path.text())
+        for number, file in ((1, "新任务_一.json"), (2, "新任务_一 (2).json")):
+            if number == 2:
+                ui.home.template_requested.emit(0)
+            ui.name_edit.setText("新任务/一")
+            ui.name_edit.textEdited.emit("新任务/一")
+            ui.save()
+            path = self.root / "plans" / file
+            self.assertEqual((ui.plan_path, ui.plan["name"], ui.dirty), (path.resolve(), "新任务/一", False))
+            self.assertEqual(read_plan(path)["trials"], read_plan(TEMPLATES[0][2])["trials"])
+        ui.go_home()
+        self.assertEqual(ui.home.plans.rowCount(), 2)
+
+    def test_every_template_can_be_opened_and_tried(self):
+        ui = self.console()
+        for index, (_, _, _, name) in enumerate(TEMPLATES):
+            with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+                ui.home.template_requested.emit(index)
+            self.assertEqual(ui.plan["name"], name)
+            ui.button.click()
+            self.finish(ui)
+            self.assertEqual(ui.session.summary["status"], "complete")
+
+    def test_unsaved_work_is_not_left_behind_silently(self):
+        path = self.task("预实验")
+        ui = self.console(read_plan(path), path, page="plan")
+
+        def answer(role):
+            def run(box):
+                button = next(b for b in box.buttons() if box.buttonRole(b) == role)
+                button.click()
+            return patch.object(QMessageBox, "exec", run)
+
+        ui.blocks_spin.setValue(3)
+        with answer(QMessageBox.ButtonRole.RejectRole):
+            ui.go_home()
+        self.assertEqual((ui.page, ui.dirty), ("plan", True))
+        with answer(QMessageBox.ButtonRole.DestructiveRole):
+            ui.go_home()
+        self.assertEqual((ui.page, ui.dirty, schedule(ui.plan)["blocks"]), ("home", False, 1))
+        ui.home.open_row(0)
+        ui.blocks_spin.setValue(4)
+        ui.open_analysis()  # from the records window
+        with answer(QMessageBox.ButtonRole.DestructiveRole):
+            ui.go_home()
+        self.assertEqual((ui.page, ui.dirty, schedule(ui.plan)["blocks"]), ("home", False, 1))
+        ui.home.open_row(0)
+        ui.blocks_spin.setValue(2)
+        with answer(QMessageBox.ButtonRole.AcceptRole):
+            ui.go_home()
+        self.assertEqual((ui.page, schedule(read_plan(path))["blocks"]), ("home", 2))
+
+    def test_task_results_come_from_complete_experiments(self):
+        path, other = self.task("三目标"), self.task("没做过")
+        ui = self.console(read_plan(path), path, page="plan")
+        for mode, subject in (("trial", ""), ("experiment", "S01"), ("experiment", "S01"), ("experiment", "S02")):
+            ui.start(mode, ui.current_plan(), subject)
+            self.finish(ui)
+            ui.back_to_plan()
+        ui.start("experiment", ui.current_plan(), "S03")
+        ui.stop()  # an early stop counts as an experiment but not as a finished participant
+        ui.back_to_plan()
+        ui.go_home()
+        self.assertEqual([task.name for task in ui.home.tasks], ["三目标", "没做过"])  # latest first
+        done, new = ui.home.tasks
+        self.assertEqual((done.people, done.accuracy, [name for name, *_ in done.bars]), ("2 人", "100%", ["S01", "S02"]))
+        self.assertTrue(done.last.startswith("今天"))
+        self.assertEqual((new.people, new.accuracy, new.last, new.bars), ("0 人", "—", "还没做过", []))
+        self.assertEqual(ui.home.detail_name.text(), "三目标")
+        ui.home.analyse.click()
+        self.assertEqual((ui.page, ui.analysis.plan.currentText()), ("analysis", "三目标"))
+        self.assertEqual(ui.analysis.facts["accuracy"].text(), done.accuracy)
+        ui.go_home()
+        ui.home.plans.selectRow(1)
+        self.assertEqual(ui.home.detail_name.text(), "没做过")
+        self.assertTrue(ui.home.analyse.isHidden())
+        with patch("bci.app.History") as browser:
+            # Runs that start within the same second are listed in any order.
+            ui.home.records.cellDoubleClicked.emit(ui.home.directories.index(str(ui.session.directory)), 0)
+        self.assertEqual(browser.call_args.kwargs["selected"], ui.session.directory)
+        with patch("bci.app.History") as browser:
+            ui.home.history_requested.emit("")
+        self.assertIsNone(browser.call_args.kwargs["selected"])  # the list, not the run that has just ended
+        ui.open_analysis()
+        ui.go_home()
+        self.assertEqual(ui.home.detail_name.text(), "没做过")  # the chosen row stays
+        self.assertTrue(other.is_file())
+
+    def test_start_from_home(self):
+        path = self.task("预实验")
+        ui = self.console()
+        with patch("bci.app.StartDialog.exec", return_value=False):
+            ui.home.start_button.click()
+        self.assertEqual(ui.page, "home")
 
         def name_it(dialog):
-            dialog.template.setCurrentIndex(dialog.template.findData(DEMO_PLAN))
-            dialog.name.setText("新方案/一")
+            dialog.subject.setText("S05")
             return True
 
-        with patch.object(NewPlanDialog, "exec", name_it):
-            ui.new_plan()
-        path = self.root / "plans" / "新方案_一.json"
-        self.assertEqual((ui.page, ui.plan_path, ui.plan["name"]), ("plan", path.resolve(), "新方案/一"))
-        self.assertEqual(read_plan(path)["trials"], read_plan(DEMO_PLAN)["trials"])
-        with patch.object(NewPlanDialog, "exec", name_it):
-            ui.new_plan()
-        self.assertEqual(ui.plan_path.name, "新方案_一 (2).json")
+        with patch("bci.app.StartDialog.exec", name_it):
+            ui.home.start_button.click()
+        self.assertEqual((ui.page, ui.plan_path), ("run", path))
+        self.finish(ui)
+        self.assertEqual(json.loads((ui.session.directory / "snapshot.json").read_text(encoding="utf-8"))["subject"], "S05")
+
+    def test_status_strip(self):
+        ui = self.console()
+        cells = ui.home.cells
+        self.assertEqual({key: cell.state for key, cell in cells.items() if key != "data"},
+                         {"screen": "ok", "arm": "none", "recorder": "none"})
+        closed = QTcpServer()
+        closed.listen(QHostAddress.SpecialAddress.LocalHost, 0)
+        ui.local["recorder"]["port"] = closed.serverPort()
+        closed.close()
+        cells["recorder"].action.click()
+        self.assertIn("正在检查", cells["recorder"].value.text())
+        deadline = time.monotonic() + 5
+        while ui.recorder_check and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(.005)
+        self.assertEqual((cells["recorder"].state, cells["recorder"].action.text()), ("warn", "重新检查"))
+        with patch("bci.app.shutil.disk_usage", return_value=SimpleNamespace(free=2.1e9)):
+            ui.refresh_status()
+        self.assertEqual(cells["data"].state, "warn")
+        self.assertIn("2.1 GB", cells["data"].value.text())
+        self.assertIn("2 项", ui.home.attention.text())
+
+    def test_dates_and_manual(self):
+        today = datetime(2026, 1, 2, 9, 0)
+        self.assertEqual([when(d, today) for d in ("2026-01-02 08:30:00", "2026-01-01 23:59:00", "2025-12-30 10:00:00", "")],
+                         ["今天 08:30", "昨天 23:59", "2025-12-30 10:00", "—"])
+        (self.root / "使用手册.pdf").write_bytes(b"%PDF")
+        self.assertEqual(find_manual(self.root / "app/bci"), self.root / "使用手册.pdf")
+        self.assertIsNone(find_manual(Path("Z:/bci")))  # few parent folders
 
     def test_plan_page_schedule_controls_write_the_plan(self):
         ui = self.console(read_plan(DEMO_PLAN), DEMO_PLAN, page="plan")

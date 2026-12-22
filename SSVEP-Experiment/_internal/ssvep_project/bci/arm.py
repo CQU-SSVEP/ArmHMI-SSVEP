@@ -38,7 +38,7 @@ class ArmOutput:
         if not self.active:
             return
         if self.target == "simulation" and self.factory is simulated_arm and not simulation_ready():
-            raise RuntimeError("仿真机械臂需要 mujoco。请安装后重启，或在设备设置中选择“不发送”")
+            raise RuntimeError("仿真机械臂需要 mujoco。请安装后重启，或在系统设置中选择“不发送”")
         if self.receiver is None:
             self.receiver = self.factory()
         viewer = getattr(self.receiver, "_viewer", None)
@@ -48,7 +48,7 @@ class ArmOutput:
     def send(self, command):
         """Return (status, detail) for the record. Never raises for an unknown command."""
         if not self.active:
-            return "not_sent", "设备设置中未开启机械臂输出"
+            return "not_sent", "系统设置中未开启机械臂输出"
         if command is None:
             return "no_command", "此结果没有对应指令"
         try:
