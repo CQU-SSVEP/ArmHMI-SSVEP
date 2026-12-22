@@ -9,17 +9,22 @@ from tempfile import NamedTemporaryFile
 import time
 
 from .components import validate_presentation
-from .devices.sources import source_kind, validate_source
+from .devices.sources import open_source, source_kind, validate_source
 from .modules import ROOT, Registry
 from .parameters import parameters
 from .markers import validate_markers
+from .stimuli import by_frequency, entries, find_target, read_stimuli, relative_files, resolve_files, validate_stimuli
 
 DEFAULT_PLAN = ROOT / "examples/ssvep/experiment.json"
 DEMO_PLAN = DEFAULT_PLAN.with_name("three_targets.json")
 PRESENTATION_PLAN = DEFAULT_PLAN.with_name("presentation.json")
+DIRECTIONS_PLAN = DEFAULT_PLAN.with_name("directions.json")
+IMAGERY_PLAN = ROOT / "paradigms/motor_imagery/example.json"
 SIMULATED_PLAN = ROOT / "algorithms/channel_rms/example.json"
-BUILTIN_PLANS = (DEFAULT_PLAN, DEMO_PLAN, PRESENTATION_PLAN, SIMULATED_PLAN)
+BUILTIN_PLANS = (DEFAULT_PLAN, DEMO_PLAN, DIRECTIONS_PLAN, PRESENTATION_PLAN, IMAGERY_PLAN, SIMULATED_PLAN)
 SAMPLES = ROOT.parent / "data/ssvep/Nakanishi2015_S01_by_target"
+# Runs a task without a recording: the screen, the timing and the record are real, the signal is not.
+TEST_SIGNAL = {"kind": "simulated", "rate": 250, "channels": 8, "duration_s": 4, "seed": 1, "trial": 1}
 SCHEDULE = {"blocks": 1, "shuffle": False, "block_rest_s": 0}
 
 
@@ -27,6 +32,25 @@ def sources(plan):
     if "trials" in plan:
         return plan["trials"]
     return [plan["source"]]
+
+
+def generated(plan):
+    """A single simulated signal and a stimulus list describe the task. The trials follow from the list."""
+    return ("source" in plan and source_kind(plan["source"]) == "simulated"
+            and "stimulus" not in plan["source"] and bool(entries(plan)))
+
+
+def trial_items(plan, registry):
+    """The trials of one block: the plan's own list, or every stimulus shown "repeats" times."""
+    if not generated(plan):
+        return sources(plan)
+    paradigm, source = plan["paradigm"], plan["source"]
+    config = {**paradigm["config"],
+              **parameters(registry.entries.get(("paradigms", paradigm["id"]), {}), paradigm["config"])}
+    names = [item["name"] for item in entries(plan)] * config.get("repeats", 1)
+    duration = config.get("active_s", source["duration_s"])
+    return [{**source, "trial": number, "duration_s": duration, "stimulus": name}
+            for number, name in enumerate(names, 1)]
 
 
 def schedule(plan):
@@ -55,9 +79,62 @@ def set_schedule(plan, **values):
         plan.pop("schedule", None)
 
 
-def expand(plan, seed=None):
+def signal_labels(plan):
+    """What each listed signal contains, as (candidate frequencies, labels). Unreadable files count as unknown."""
+    result = []
+    for item in sources(plan):
+        try:
+            source = open_source(item)
+            result.append((source.info.frequencies, source.annotations))
+        except (OSError, ValueError, KeyError):
+            result.append(((), {}))
+    return result
+
+
+def sample_trials(stimuli):
+    """One built-in trial per target, or an empty list unless every frequency was recorded."""
+    files = {float(path.stem.split("_")[-1].removesuffix("Hz")): path for path in SAMPLES.glob("target_*Hz.mat")}
+    recorded = read_stimuli({}, sorted(files))
+    found = [by_frequency(recorded, s.hz) for s in stimuli]
+    return [] if None in found else [dict(file=str(files[recorded[i].hz]), trial=1) for i in found]
+
+
+def fit_signal(plan, registry, labels=None):
+    """Keep a signal that can serve the plan's stimulus list, or replace it. Returns a sentence if it changed."""
+    if not entries(plan):
+        return ""
+    stimuli = read_stimuli(plan["paradigm"]["config"])
+    items = sources(plan)
+    algorithm = plan["algorithm"]
+    if all(source_kind(item) == "simulated" for item in items):
+        names = {s.name for s in stimuli}
+        if any("stimulus" in item and item["stimulus"] not in names for item in items):
+            set_sources(plan, [{k: v for k, v in items[0].items() if k != "stimulus"}])
+            return "试次列表改为按新的列表自动生成。"
+        return ""
+    try:
+        for item, (frequencies, annotations) in zip(items, labels or signal_labels(plan)):
+            find_target(stimuli, item, annotations, True)
+            recorded = read_stimuli({}, frequencies)
+            if recorded and any(s.hz is not None and by_frequency(recorded, s.hz) is None for s in stimuli):
+                raise ValueError
+        return ""
+    except ValueError:
+        pass
+    if all(Path(item["file"]).parent == SAMPLES for item in items) and (trials := sample_trials(stimuli)):
+        set_sources(plan, trials)
+        return f"试次列表换成这 {len(trials)} 个目标的内置数据，每个 1 次，可以试跑解码。"
+    set_sources(plan, [dict(TEST_SIGNAL)])
+    if algorithm and registry.requires_frequencies("algorithms", algorithm["id"]):
+        plan["algorithm"] = None
+    plan["feedback"] = [entry for entry in plan["feedback"]
+                        if not registry.requires_frequencies("feedback", entry["id"])]
+    return "回放数据与这个列表不符，已改用模拟信号：画面、流程和记录照常，但没有真实脑电，不能解码。"
+
+
+def expand(plan, seed=None, count=None):
     """Planned trials as (block, index into the trial list). Shuffle each block with one seeded generator."""
-    count, settings = len(sources(plan)), schedule(plan)
+    count, settings = count or len(sources(plan)), schedule(plan)
     generator = random.Random(seed)
     order = []
     for block in range(1, settings["blocks"] + 1):
@@ -146,10 +223,15 @@ def validate(plan, registry=None, *, allow_missing=False):
             if (kind, name) not in registry.entries:
                 raise ValueError(f"未找到模块 {kind}/{name}")
             parameters(registry.entries[kind, name], entry.get("config", {}))
-            if simulated and registry.requires_frequencies(kind, name):
+            if kind == "paradigms" and entries(plan):
+                if registry.requires_frequencies(kind, name) and not all("hz" in item for item in entries(plan)):
+                    raise ValueError("请为每个刺激目标填写频率 hz")
+            elif simulated and registry.requires_frequencies(kind, name):
                 raise ValueError(f"模拟信号没有候选频率，请更换模块 {name} 或选择多通道模拟方案")
     if plan["paradigm"] and plan["paradigm"]["id"] == "ssvep_selection":
         validate_presentation(plan["paradigm"].get("config", {}))
+    if plan["paradigm"] and "stimuli" in plan["paradigm"].get("config", {}):
+        validate_stimuli(plan["paradigm"]["config"]["stimuli"])
     if uses_confirmation(plan["algorithm"]):
         cfg = plan["algorithm"].get("config", {})
         if not 0 <= cfg.get("threshold", .4) <= 1 or type(cfg.get("confirmations", 3)) is not int or cfg.get("confirmations", 3) < 1:
@@ -178,6 +260,7 @@ def read_plan(path=DEFAULT_PLAN, *, allow_missing=False):
         registry = None
         for kind, entry in selections(data):
             config = entry.get("config", {})
+            resolve_files(config, path.parent)
             for key, value in config.items():
                 if isinstance(value, str) and value.startswith("@plan/"):
                     if f"{kind}/{entry['id']}.{key}" not in declared:
@@ -210,6 +293,7 @@ def save_plan(plan, path):
         except ValueError:  # Different Windows volumes.
             item["file"] = str(Path(item["file"]).resolve())
     for kind, entry in selections(saved):
+        relative_files(entry.get("config", {}), path.parent)
         for key, value in entry.get("config", {}).items():
             field = f"{kind}/{entry['id']}.{key}"
             if field in saved.get("saved_with", {}).get("files", {}) and isinstance(value, str):

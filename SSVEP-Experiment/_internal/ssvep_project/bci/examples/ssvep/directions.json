@@ -1,0 +1,76 @@
+{
+  "name": "SSVEP 四方向控制",
+  "paradigm": {
+    "id": "ssvep_selection",
+    "config": {
+      "stimuli": [
+        {
+          "name": "左",
+          "image": "@icon/arrow_left",
+          "hz": 9.25,
+          "phase_deg": 0
+        },
+        {
+          "name": "右",
+          "image": "@icon/arrow_right",
+          "hz": 11.25,
+          "phase_deg": 0
+        },
+        {
+          "name": "上",
+          "image": "@icon/arrow_up",
+          "hz": 13.25,
+          "phase_deg": 0
+        },
+        {
+          "name": "下",
+          "image": "@icon/arrow_down",
+          "hz": 10.75,
+          "phase_deg": 0
+        }
+      ],
+      "columns": 2,
+      "cue_s": 1,
+      "rest_s": 1
+    }
+  },
+  "window_s": 2,
+  "step_s": 0.25,
+  "algorithm": {
+    "id": "fbscca",
+    "config": {
+      "threshold": 0.4,
+      "confirmations": 3
+    }
+  },
+  "feedback": [
+    {
+      "id": "target_highlight",
+      "config": {}
+    },
+    {
+      "id": "audio_cue",
+      "config": {
+        "tone_hz": 660
+      }
+    }
+  ],
+  "trials": [
+    {
+      "file": "../../../data/ssvep/Nakanishi2015_S01_by_target/target_01_9.25Hz.mat",
+      "trial": 1
+    },
+    {
+      "file": "../../../data/ssvep/Nakanishi2015_S01_by_target/target_02_11.25Hz.mat",
+      "trial": 1
+    },
+    {
+      "file": "../../../data/ssvep/Nakanishi2015_S01_by_target/target_03_13.25Hz.mat",
+      "trial": 1
+    },
+    {
+      "file": "../../../data/ssvep/Nakanishi2015_S01_by_target/target_10_10.75Hz.mat",
+      "trial": 1
+    }
+  ]
+}

@@ -16,8 +16,14 @@ from .plans import SAMPLES, SIMULATED_PLAN, read_plan, set_sources, sources, val
 from .style import INK, MUTED, button, divider, label
 
 
+class Decimal(QDoubleSpinBox):
+    """Up to three decimals, shown without trailing zeros."""
+    def textFromValue(self, value):
+        return super().textFromValue(value).rstrip("0").rstrip(self.locale().decimalPoint())
+
+
 def decimal(low, high, value, step=.1):
-    field = QDoubleSpinBox()
+    field = Decimal()
     field.setRange(low, high)
     field.setDecimals(3)
     field.setSingleStep(step)

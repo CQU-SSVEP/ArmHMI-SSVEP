@@ -117,6 +117,56 @@ prediction = Prediction(value=13.25, score=0.48, decision=None, details={"streak
 
 收到决策后返回 `"feedback"` 会停止本试次的新取窗，保留信号到试次结束。返回 `"running"` 会继续取窗。两种返回值都会分发当前决策。暂停和重做由会话管理。跨试次复用的范式实例不应保存算法命中次数。
 
+#### 刺激列表
+
+范式在 `module.json` 声明 `stimuli` 后，方案页会出现对应的一行和编辑窗口，无需写界面代码。`fields` 决定编辑窗口有哪些列，`default` 是新选用该范式时的列表。可选的 `active` 是刺激阶段在运行页上的名称，默认“刺激”。
+
+```json
+{
+  "active": "想象",
+  "stimuli": {
+    "label": "想象类别",
+    "fields": ["image", "motion", "sound", "code"],
+    "default": [
+      {"name": "左手", "image": "@icon/left_hand", "motion": true, "code": 11},
+      {"name": "右手", "image": "@icon/right_hand", "motion": true, "code": 12}
+    ]
+  }
+}
+```
+
+| 字段 | 取值 |
+|---|---|
+| `name` | 必填，1～40 个字符，不重复 |
+| `hz`、`phase_deg` | 闪烁频率和初相位。一份列表要么全部有 `hz`，要么全部没有 |
+| `image` | `@icon/名称` 或图片文件。内置图标见 [stimuli.py](stimuli.py) 的 `ICONS` |
+| `motion` | `true` 时在刺激阶段播放动画 |
+| `sound` | 100～4000 的频率（Hz）或 WAV 文件 |
+| `code` | 非负整数，刺激开始时写入记录，不可与事件标记重复 |
+| 其他 | 原样保留，在 `draw` 中用 `stimulus.options` 读取 |
+
+单段模拟信号加非空列表时，试次按“列表 × `repeats`”生成，每段长 `active_s` 秒。范式应把这两项声明为参数。文件回放时，试次项可写 `"stimulus": "左手"` 指明目标，省略时使用文件里的标签或频率。目标只用于呈现、操作台显示和记录，不会传给算法。
+
+#### 自己画画面
+
+不写 `draw` 时使用平台的闪烁网格。实现 `draw(painter, rect, scene)` 可以完全接管提示、刺激和反馈画面，编辑窗口的预览也会调用它。返回 `False` 表示这一幕仍用默认画面。
+
+```python
+from bci.drawing import single, write
+
+def draw(self, painter, rect, scene):
+    if scene.phase == "cue":
+        return False
+    stimulus = scene.stimuli[scene.target]
+    single(painter, rect, stimulus, scene)  # 居中的大图标，按 motion 播放动画
+    write(painter, rect.adjusted(0, 0, 0, -rect.height() * .8), f"{scene.elapsed:.0f} s", 32)
+```
+
+- `painter` 是 `QPainter`，`rect` 是整个画面。`scene` 的字段见 [drawing.py](drawing.py) 的 `Scene`，同一文件中的 `symbol`、`fixation`、`grid`、`luminance` 可直接使用。
+- 每次屏幕刷新都会调用。画面只由 `scene` 决定，不读文件、不等待、不累计帧数，时间用 `scene.elapsed`。
+- `scene.flicker` 为假时不得闪烁。绘制出错会停止本场实验并显示原因。
+- 完整例子见[运动想象](paradigms/motor_imagery/module.py)。`python -m bci.new_module paradigms 名称` 生成的模板也包含 `draw`。
+
 ### 离线事件与 Marker
 
 范式的 `module.json` 可声明默认 `markers`。方案中的同名字段整体覆盖默认表，`{}` 停用所有编码。每张表独立使用非负整数，同一张表内编码不可重复。未声明表的旧方案照常生成事件日志。

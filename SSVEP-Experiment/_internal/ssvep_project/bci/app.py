@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 from .arm import ArmOutput, simulation_ready
 from .components import NAMES
 from .device_ui import DeviceSettings, StartDialog, describe_screen, find_screen
-from .tones import tone_file
+from .tones import duration, tone_file
 from .modules import ROOT, Registry
 from .event_ui import MarkerEditor, RunMonitor, table
 from .transfer_ui import ExportDialog, locate_files
@@ -30,6 +30,8 @@ from .history import History
 from .home import HomePage, NewPlanDialog, modified
 from .local import read_local, remember_plan, save_local
 from .plan_editor import ComponentEditor, PlanEditor, source_name
+from .stimuli import by_frequency, entries, target_text
+from .stimulus_editor import StimulusEditor
 from .plots import Scores, Waveform
 from .run_view import RunView
 from .devices.sources import source_kind
@@ -37,8 +39,9 @@ from .storage.history import STATUS, recordings
 from .values import Values, compact
 from .style import (BLUE, CENTER, CSS, INK, MUTED, RED, Check, WheelGuard, button, divider, elastic, icon, label,
                     link, panel, scroll)
-from .plans import (BUILTIN_PLANS, DEFAULT_PLAN, SAMPLES, SCHEDULE, expand, plan_file, read_plan, save_plan,
-                    schedule, select_algorithm, set_schedule, set_sources, sources, uses_confirmation, validate)
+from .plans import (BUILTIN_PLANS, DEFAULT_PLAN, SAMPLES, SCHEDULE, fit_signal, generated, plan_file, read_plan,
+                    save_plan, schedule, select_algorithm, set_schedule, set_sources, sources, trial_items,
+                    uses_confirmation, validate)
 
 CAPTION = 106
 GAP = "\u00a0"  # keeps a number and its unit on one line
@@ -250,12 +253,13 @@ class Console(QMainWindow):
     def setting(self, name, control, layout=None, indent=12, about=""):
         """One name and value line. Hide the returned widget to hide the line."""
         line = QWidget()
+        line.caption = label(name)
         row = QHBoxLayout(line)
         row.setContentsMargins(indent, 1, 8, 1)
         row.setSpacing(6)
-        line.setMinimumHeight(24)
+        row.addStrut(24)
         width = CAPTION + 12 - indent
-        caption = label(name)
+        caption = line.caption
         caption.setFixedWidth(width)
         caption.ensurePolished()
         short = caption.fontMetrics().elidedText(name, Qt.TextElideMode.ElideRight, width)
@@ -296,7 +300,7 @@ class Console(QMainWindow):
         self.form_layout = QVBoxLayout(self.form)
         self.form_layout.setContentsMargins(0, 0, 0, 6)
         self.form_layout.setSpacing(2)
-        self.fields, self.blocks, self.groups = {}, {}, {}
+        self.fields, self.blocks, self.groups, self.lines = {}, {}, {}, {}
 
         self.begin("plan", "方案")
         self.name_edit = QLineEdit()
@@ -314,8 +318,8 @@ class Console(QMainWindow):
         self.trial = QSpinBox()
         self.trial.setAccessibleName("试次")
         self.trial.lineEdit().setTextMargins(4, 0, 0, 0)
-        self.quick = [self.setting("信号文件", self.files),
-                      self.setting("试次", self.trial, about="使用信号文件中的第几个试次")]
+        self.file_line = self.setting("信号文件", self.files)
+        self.trial_line = self.setting("试次", self.trial, about="使用信号文件中的第几个试次")
         self.sample = QComboBox()
         self.name_combo(self.sample, "试跑试次")
         self.sample.currentIndexChanged.connect(lambda: self.loading or self.describe_signal())
@@ -323,7 +327,7 @@ class Console(QMainWindow):
 
         self.begin("schedule", "试次安排")
         self.per_block = label("")
-        self.setting("每组试次", self.per_block, about="每组按试次列表进行一遍，在“数据 → 试次列表…”中编辑")
+        self.setting("每组试次", self.per_block, about="每组按试次列表进行一遍")
         self.blocks_spin = QSpinBox()
         self.blocks_spin.setRange(1, 999)
         self.blocks_spin.setAccessibleName("组数")
@@ -354,6 +358,9 @@ class Console(QMainWindow):
         self.steps = label("")
         self.steps_line = self.setting("准备步骤", self.inline(self.steps, link("编辑…", self.edit_steps)),
                                        about="提示目标之前依次显示的文字、注视点或提示音")
+        self.shown = label("")
+        self.shown_line = self.setting("刺激目标", self.inline(self.shown, link("编辑…", self.edit_stimuli)),
+                                       about="被试看到的每个目标或类别：名称、图标、频率、动画、提示音等")
         self.add_fields("paradigms")
         self.marker_info = label("")
         self.markers_line = self.setting("事件标记", self.inline(self.marker_info, link("编辑…", self.edit_markers)),
@@ -423,8 +430,9 @@ class Console(QMainWindow):
                 if field["type"] == "bool":
                     editor.layout().setContentsMargins(indent, 0, 8, 0)
                     column.addWidget(editor)
+                    self.lines[kind, key, name] = editor
                 else:
-                    self.setting(editor.name, editor, column, indent, editor.hint)
+                    self.lines[kind, key, name] = self.setting(editor.name, editor, column, indent, editor.hint)
             self.blocks[kind, key] = block
             self.sheet.addWidget(block)
 
@@ -595,7 +603,7 @@ class Console(QMainWindow):
             try:
                 plan = read_plan(path, allow_missing=True)
                 timing = schedule(plan)
-                count = len(sources(plan))
+                count = len(trial_items(plan, self.registry))
                 trials = f"{count} 个" + (f" × {timing['blocks']} 组" if timing["blocks"] > 1 else "")
                 paradigm = (plan["paradigm"] or {}).get("id")
                 algorithm = (plan["algorithm"] or {}).get("id")
@@ -737,7 +745,7 @@ class Console(QMainWindow):
     def trial_plan(self):
         """The one trial that 试跑 runs: the chosen list item, once, without blocks."""
         p = self.current_plan()
-        items = sources(p)
+        items = trial_items(p, self.registry)
         set_sources(p, [items[max(0, self.sample.currentIndex())] if len(items) > 1 else items[0]])
         p.pop("schedule", None)
         return p
@@ -813,9 +821,10 @@ class Console(QMainWindow):
         self.files.clear()
         maximum = max(9999, first["trial"])
         if source_kind(first) == "simulated":
-            self.files.addItem(source_name(first), first)
-            for file in sorted(SAMPLES.glob("target_*.mat")):
-                self.files.addItem(file.stem, str(file))
+            self.files.addItem(f"模拟信号 · {first['channels']} 通道" if generated(plan) else source_name(first), first)
+            if self.shows_frequencies(plan):
+                for file in sorted(SAMPLES.glob("target_*.mat")):
+                    self.files.addItem(file.stem, str(file))
         else:
             source = Path(first["file"])
             for file in sorted(set(source.parent.glob("target_*.mat")) | {source}):
@@ -827,11 +836,8 @@ class Console(QMainWindow):
         self.files.addItem("选择其他文件…", None)
         self.trial.setRange(1, maximum)
         self.trial.setValue(first["trial"])
-        chosen = self.sample.currentIndex() if same else 0
-        self.sample.clear()
-        for number, item in enumerate(files, 1):
-            self.sample.addItem(f"{number}.  {source_name(item)} · 试次 {item['trial']}")
-        self.sample.setCurrentIndex(chosen if 0 <= chosen < len(files) else 0)
+        if not same:
+            self.sample.clear()
         self.restore_algorithm()
         selected = {item["id"] for item in plan["feedback"]}
         for check in self.checks:
@@ -877,6 +883,31 @@ class Console(QMainWindow):
             return
         self.show_message(f"已载入外部修改：{self.plan_path.name}", str(self.plan_path))
 
+    def shows_frequencies(self, plan):
+        """Built-in SSVEP files suit continuous decoding and frequency targets, not other paradigms."""
+        paradigm = plan["paradigm"]
+        return not paradigm or self.registry.requires_frequencies("paradigms", paradigm["id"])
+
+    def item_name(self, plan, item):
+        if generated(plan) or "stimulus" in item:
+            return item["stimulus"]
+        return f"{source_name(item)} · 试次 {item['trial']}"
+
+    def refresh_samples(self, plan):
+        """The trials 试跑 can choose from. Repeats of a generated list look the same, so each appears once."""
+        items = trial_items(plan, self.registry)
+        if generated(plan):
+            items = items[:len(entries(plan))]
+        names = [f"{number}.  {self.item_name(plan, item)}" for number, item in enumerate(items, 1)]
+        if names == [self.sample.itemText(i) for i in range(self.sample.count())]:
+            return
+        chosen = self.sample.currentIndex()
+        self.sample.blockSignals(True)
+        self.sample.clear()
+        self.sample.addItems(names)
+        self.sample.setCurrentIndex(chosen if 0 <= chosen < len(names) else 0)
+        self.sample.blockSignals(False)
+
     def restore_algorithm(self):
         alg = self.plan["algorithm"]
         index = self.algorithms.findData(alg["id"]) if alg else self.algorithms.count() - 1
@@ -910,9 +941,26 @@ class Console(QMainWindow):
             QMessageBox.information(self, "暂不能切换", "连续解码只运行一个试次。请先把试次列表减到一项，"
                                                        "组数设为 1，并取消随机顺序。")
             return
+        plan = self.current_plan()
         if current:
-            self.paradigm_drafts[current] = deepcopy(self.current_plan()["paradigm"])
-        entry = deepcopy(self.paradigm_drafts.get(key, {"id": key, "config": {}})) if key else None
+            self.paradigm_drafts[current] = deepcopy(plan)
+        draft = deepcopy(self.paradigm_drafts.get(key))
+        entry = draft["paradigm"] if draft else {"id": key, "config": {}} if key else None
+        declared = self.registry.entries.get(("paradigms", key), {}).get("stimuli")
+        if declared:
+            plan["paradigm"] = entry
+            if draft and self.simulated and source_kind(sources(draft)[0]) == "file":
+                # Coming back to a paradigm whose recordings the other one could not use.
+                set_sources(plan, sources(draft))
+                plan["algorithm"], plan["feedback"] = draft["algorithm"], draft["feedback"]
+            files = source_kind(sources(plan)[0]) == "file"
+            if not entries(plan) and not (files and self.registry.requires_frequencies("paradigms", key)):
+                entry.setdefault("config", {})["stimuli"] = deepcopy(declared["default"])
+            note = fit_signal(plan, self.registry)
+            if note or sources(plan) != sources(self.current_plan()):
+                self.load(plan, dirty=True, keep_drafts=True)
+                self.show_message(note or PLAN_HINT)
+                return
         self.plan["paradigm"] = entry
         if entry and self.registry.entries["paradigms", key].get("parameters"):
             self.module_edits.setdefault(("paradigms", key), deepcopy(entry.get("config", {})))
@@ -971,6 +1019,22 @@ class Console(QMainWindow):
             if self.registry.entries[key].get("parameters"):
                 self.module_edits[key] = deepcopy(dialog.config)
             self.changed()
+        dialog.deleteLater()
+
+    def edit_stimuli(self):
+        if not self.ready():
+            return
+        plan = self.current_plan()
+        refresh = find_screen(self.local["display"]["screen"]).refreshRate()
+        try:
+            dialog = StimulusEditor(plan, self.registry, refresh, self)
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "无法编辑", str(exc))
+            return
+        if dialog.exec() and dialog.plan != plan:
+            self.load(dialog.plan, dirty=True, keep_drafts=True)
+            if dialog.note:
+                self.show_message(dialog.note)
         dialog.deleteLater()
 
     def edit_markers(self):
@@ -1122,11 +1186,15 @@ class Console(QMainWindow):
         return any(entry["id"] == ARM_MODULE for entry in plan["feedback"])
 
     def uses_participant(self, plan):
-        """Whether the subject screen shows targets. The session confirms once the signal is open."""
-        paradigm = (plan["paradigm"] or {}).get("id")
-        simulated = any(source_kind(item) == "simulated" for item in sources(plan))
-        return (bool(paradigm) and not simulated and self.local["display"]["mode"] != "off"
-                and self.registry.requires_frequencies("paradigms", paradigm))
+        """A paradigm is what the participant follows, so every paradigm opens the subject screen."""
+        return bool(plan["paradigm"]) and self.local["display"]["mode"] != "off"
+
+    def can_flicker(self, plan):
+        """Only targets with a frequency flicker."""
+        if not self.uses_participant(plan):
+            return False
+        spec = self.registry.entries["paradigms", plan["paradigm"]["id"]]
+        return spec.get("requires_frequencies", False) or "hz" in spec.get("stimuli", {}).get("fields", ())
 
     def clear_result(self):
         self.answer.setText("—")
@@ -1148,7 +1216,7 @@ class Console(QMainWindow):
         parts = []
         if s:
             item = s.sources[s.index]
-            parts += [source_name(item), f"试次 {item['trial']}"]
+            parts += [source_name(item), item["stimulus"] if "stimulus" in item else f"试次 {item['trial']}"]
             if self.mode == "experiment":
                 parts.append(f"第 {s.index+1} / {len(s.trials)} 个试次")
             if s.attempt > 1:
@@ -1157,10 +1225,11 @@ class Console(QMainWindow):
             parts.append(f"{total} 通道" + (f"（显示前 {shown} 个）" if shown < total else ""))
             parts.append(f"{s.rate:g} Hz")
         else:
-            items = sources(self.current_plan())
+            plan = self.current_plan()
+            items = trial_items(plan, self.registry)
             index = max(0, self.sample.currentIndex()) if len(items) > 1 else 0
             item = items[min(index, len(items) - 1)]
-            parts += [source_name(item), f"试次 {item['trial']}"]
+            parts += [source_name(item), item["stimulus"] if "stimulus" in item else f"试次 {item['trial']}"]
             if len(items) > 1:
                 parts.append(f"试跑列表第 {index+1} 项")
         self.signal_info.setText("   ".join(parts))
@@ -1178,16 +1247,20 @@ class Console(QMainWindow):
                 editor.set_value(plan[key])
         for line in self.timing_lines:
             line.setVisible(bool(plan["algorithm"]))
-        items = sources(plan)
-        for line in self.quick:
-            line.setVisible(len(items) == 1)
-        self.sample_line.setVisible(len(items) > 1)
+        items = trial_items(plan, self.registry)
+        listed = not generated(plan)  # otherwise the trials follow from the stimulus list
+        self.list_button.setVisible(listed)
+        self.file_line.setVisible(len(sources(plan)) == 1)
+        self.trial_line.setVisible(len(sources(plan)) == 1 and listed)
+        self.refresh_samples(plan)
+        self.sample_line.setVisible(self.sample.count() > 1)
         paradigm = plan["paradigm"]
         timing = schedule(plan)
         self.groups["schedule"].setVisible(bool(paradigm))
-        self.per_block.setText(f"{len(items)} 个")
-        self.per_block.setToolTip("\n".join(f"{i}. {source_name(item)}，试次 {item['trial']}"
-                                            for i, item in enumerate(items, 1)))
+        chosen_stimuli = entries(plan)
+        self.per_block.setText(f"{len(items)} 个" if listed else
+                               f"{len(items)} 个（{len(chosen_stimuli)} × {len(items)//len(chosen_stimuli)} 次）")
+        self.per_block.setToolTip("\n".join(f"{i}. {self.item_name(plan, item)}" for i, item in enumerate(items, 1)))
         for control, value in ((self.blocks_spin, timing["blocks"]), (self.shuffle, timing["shuffle"])):
             control.blockSignals(True)
             control.setValue(value) if control is self.blocks_spin else control.setChecked(value)
@@ -1203,9 +1276,23 @@ class Console(QMainWindow):
         before = (paradigm or {}).get("config", {}).get("before") or []
         self.steps.setText(f"{len(before)} 步" if before else "无")
         self.steps_line.setVisible(bool(paradigm))
+        name = (paradigm or {}).get("id")
+        declared = self.registry.entries.get(("paradigms", name), {}).get("stimuli")
+        self.shown_line.setVisible(bool(declared))
+        if declared:
+            self.shown_line.caption.setText(declared["label"])
+            names = "、".join(item["name"] for item in chosen_stimuli)
+            self.shown.setText(f"{len(chosen_stimuli)} 个" if names else "按信号文件")
+            self.shown.setToolTip(names or "目标和频率与信号文件一致")
+        # These two set the trials of a generated list. A recording already has its own length and order.
+        for key in ("active_s", "repeats"):
+            if ("paradigms", name, key) in self.lines:
+                self.lines["paradigms", name, key].setVisible(not listed)
+        if ("paradigms", name, "phase_step_deg") in self.lines:
+            self.lines["paradigms", name, "phase_step_deg"].setVisible(not chosen_stimuli)
         markers = marker_table(plan, self.registry)
         self.marker_info.setText(f"{len(markers)} 个编码" if markers else "未设置")
-        self.flicker_line.setVisible(self.uses_participant(plan))
+        self.flicker_line.setVisible(self.can_flicker(plan))
 
     def invalidate(self):
         """Settings changed, so the previous result no longer applies."""
@@ -1218,7 +1305,9 @@ class Console(QMainWindow):
             not key and self.registry.requires_frequencies("paradigms", paradigm))
         for combo, kind in ((self.algorithms, "algorithms"), (self.paradigms, "paradigms")):
             for i in range(combo.count()):
-                needs_grid = self.registry.requires_frequencies(kind, combo.itemData(i))
+                key = combo.itemData(i)
+                needs_grid = (self.registry.requires_frequencies(kind, key)
+                              and not self.registry.entries[kind, key].get("stimuli"))
                 combo.model().item(i).setEnabled(not self.simulated or not needs_grid)
         for box in self.checks:
             box.setVisible(self.registry.feedback_enabled(box.property("module"), self.output_type, self.simulated))
@@ -1239,7 +1328,8 @@ class Console(QMainWindow):
         confirm = uses_confirmation(algorithm)
         config = algorithm.get("config", {}) if confirm else {}
         self.targets.threshold = config.get("threshold", .4) if confirm else None
-        self.targets.reset(NAKANISHI_FREQUENCIES if self.frequency_mode and builtin_file else ())
+        shown = tuple(item["hz"] for item in entries(plan) if "hz" in item)
+        self.targets.reset((shown or (NAKANISHI_FREQUENCIES if builtin_file else ())) if self.frequency_mode else ())
         self.facts["rules"].setVisible(confirm)
         if confirm:
             self.rules.setText(f"连续 {config.get('confirmations', 3)} 窗{'同频' if self.frequency_mode else '命中'}\n"
@@ -1284,32 +1374,32 @@ class Console(QMainWindow):
         view, s = self.participant, self.session
         mode = self.local["display"]["mode"]
         self.display_screen = find_screen(self.local["display"]["screen"])
-        self.show_participant = bool(s.paradigm and s.info.frequencies) and mode != "off"
-        view.frames.clear()
+        self.show_participant = s.paradigm is not None and mode != "off"
         self.captured = set()
-        view.flicker = bool(requested and self.show_participant and not self.headless)
-        if self.show_participant:
-            view.frequencies = s.info.frequencies
-            view.columns = getattr(s.paradigm, "columns", 4)
-            view.contrast = getattr(s.paradigm, "contrast", .6)
-            view.phase_step = getattr(s.paradigm, "phase_step_deg", 0)
-            if view.flicker:
-                check_refresh(view.frequencies, self.display_screen.refreshRate())
+        self.announced = 0  # execution whose own cue sound has played
+        flicker = bool(requested and self.show_participant and not self.headless and self.can_flicker(s.plan))
+        view.prepare(s.stimuli, s.paradigm, flicker, still=self.headless)
+        if flicker and s.info.frequencies:
+            check_refresh(s.info.frequencies, self.display_screen.refreshRate())
+        for stimulus in s.stimuli:
+            if isinstance(stimulus.sound, str) and stimulus.sound:
+                duration(stimulus.sound)
 
     def present(self):
         s, view = self.session, self.participant
+        selected = by_frequency(s.stimuli, self.targets.selected)
         if s.phase == "component":
             step = s.component
             if step.kind == "text":
                 view.present("text", step.text)
             else:
                 view.present("fixation")
-        elif s.phase == "cue" and self.targets.cue is not None:
-            view.present("cue", self.targets.cue)
-        elif s.phase == "running" and s.position < s.total and (view.flicker or s.position >= s.onset):
-            view.present("grid")
-        elif s.phase == "feedback" and self.targets.selected is not None:
-            view.present("feedback", self.targets.selected)
+        elif s.phase == "cue" and (s.target is not None or hasattr(s.paradigm, "draw")):
+            view.present("cue")
+        elif s.phase == "running" and s.position < s.total and (view.moving or s.position >= s.onset):
+            view.present("stimulus")
+        elif s.phase == "feedback" and selected is not None:
+            view.present("feedback", selected)
         elif s.phase == "rating":
             view.present("rating")
         elif s.phase in ("rest", "block_rest"):
@@ -1318,7 +1408,7 @@ class Console(QMainWindow):
             view.present("fixation")
         if self.headless:
             key = s.component.kind if s.phase == "component" else s.phase
-            if key == "running" and view.scene != "grid":
+            if key == "running" and view.scene != "stimulus":
                 return
             if key not in self.captured:
                 if not view.grab().save(str(s.directory / f"subject-{key}.png")):
@@ -1349,7 +1439,7 @@ class Console(QMainWindow):
         if not self.ready():
             return
         plan = self.trial_plan()
-        self.start("trial", plan, flicker=self.flicker.isChecked() and self.flicker_line.isVisibleTo(self.form))
+        self.start("trial", plan, flicker=self.flicker.isChecked() and self.can_flicker(plan))
 
     def start_experiment(self, subject="", flicker=False):
         """Run every trial without the confirmation dialog, for scripts and tests."""
@@ -1359,7 +1449,8 @@ class Console(QMainWindow):
     def run_headless(self):
         """Batch runs use the whole plan. A plan of one trial keeps the detailed single-trial view."""
         plan = self.current_plan()
-        self.start("trial" if len(expand(plan)) == 1 else "experiment", plan)
+        count = len(trial_items(plan, self.registry)) * schedule(plan)["blocks"]
+        self.start("trial" if count == 1 else "experiment", plan)
 
     def start_dialog(self):
         if self.running or not self.ready():
@@ -1370,7 +1461,7 @@ class Console(QMainWindow):
         except ValueError as exc:
             QMessageBox.warning(self, "请检查方案", str(exc))
             return
-        dialog = StartDialog(self.experiment_facts(plan), self.uses_participant(plan), self)
+        dialog = StartDialog(self.experiment_facts(plan), self.can_flicker(plan), self)
         accepted = dialog.exec()
         subject, flicker = dialog.subject.text().strip(), dialog.flicker.isChecked()
         dialog.deleteLater()
@@ -1378,7 +1469,7 @@ class Console(QMainWindow):
             self.start("experiment", plan, subject, flicker)
 
     def experiment_facts(self, plan):
-        items, timing = sources(plan), schedule(plan)
+        items, timing = trial_items(plan, self.registry), schedule(plan)
         count = len(items) * timing["blocks"]
         order = "每组随机顺序" if timing["shuffle"] and len(items) > 1 else "按列表顺序"
         trials = (f"{len(items)} 个 × {timing['blocks']} 组 = {count} 个，{order}" if timing["blocks"] > 1
@@ -1401,8 +1492,8 @@ class Console(QMainWindow):
         facts = dict(data=("模拟信号" if simulated else "文件回放") + f"，{len(s.info.channels)} 通道 {s.rate:g}{GAP}Hz",
                      recorder="未接入，本次使用回放数据")
         if s.paradigm:
-            facts["display"] = (describe_screen(self.local) + ("，闪烁" if self.participant.flicker else "，静态")
-                                if self.show_participant else "不显示")
+            state = ("，闪烁" if self.participant.flicker else "，不闪烁") if self.can_flicker(plan) else ""
+            facts["display"] = describe_screen(self.local) + state if self.show_participant else "不显示"
         if self.uses_arm(plan):
             facts["arm"] = "发往" + self.arm.describe() if self.sending_arm else "只记录指令，不发送"
         return facts
@@ -1422,8 +1513,9 @@ class Console(QMainWindow):
                                        clock_mode="fast" if self.fast else "realtime",
                                        devices=devices, purpose=mode,
                                        dispatch=self.dispatch if self.sending_arm else None)
+            own = {stimulus.name for stimulus in s.stimuli if stimulus.code is not None}
             for name, item in s.markers.items():
-                if name not in AUTOMATIC:
+                if name not in AUTOMATIC and name not in own:
                     self.marker_menu.addAction(f"{item['code']}  ·  {item['label']}",
                                                lambda checked=False, key=name: self.add_marker(key))
             self.setup_display(flicker)
@@ -1455,7 +1547,7 @@ class Console(QMainWindow):
                 view.open_on(self.display_screen, self.local["display"]["mode"])
                 if self.headless:
                     view.resize(960, 680)
-            view.execution = s.execution
+            view.execution, view.target = s.execution, s.target
         self.wave.update()
         self.values.names = s.info.channels if self.output_type == "channels" else ()
         self.targets.reset(s.info.frequencies)
@@ -1473,15 +1565,17 @@ class Console(QMainWindow):
 
     def update_phase(self):
         s = self.session
-        target = s.source.annotations.get("target_hz") if self.frequency_mode else None
+        target = s.labels.get("target_hz") if self.frequency_mode else None
         cue = s.phase == "cue"
         self.targets.cue = target if cue else None
         self.targets.update()
         self.describe_signal()
-        self.facts["target"].setVisible(target is not None)
-        if target is not None:
-            number = f"，{s.info.frequencies.index(target)+1:02d}{GAP}号" if target in s.info.frequencies else ""
-            self.target.setText(f"{target:g}{GAP}Hz{number}")
+        named = "target" in s.labels
+        self.facts["target"].setVisible(named or target is not None)
+        if named or target is not None:
+            number = "" if named or s.target is None else f"，{s.stimuli[s.target].name}{GAP}号"
+            self.target.setText(target_text(s.labels) + number)
+        self.play_cue_sound()
         self.rating_bar.setVisible(s.phase == "rating")
         if s.phase == "component":
             step = s.component
@@ -1500,8 +1594,10 @@ class Console(QMainWindow):
             text = f"组间休息   {(s.block_rest_end-s.clock)/s.rate:.1f} s"
         elif s.phase == "feedback":
             text = "已确认"
-        else:
+        elif s.algorithm or not s.paradigm:
             text = "解码中" if s.algorithm else "回放中"
+        else:
+            text = f"{s.active_name}   {max(0, s.total-s.position)/s.rate:.1f} s"
         self.state.setText(text)
         if self.mode == "experiment":
             self.run_view.refresh(time.perf_counter() - self.started_at)
@@ -1554,6 +1650,8 @@ class Console(QMainWindow):
         if not s or s.paused or s.done:
             return
         try:
+            if self.show_participant and self.participant.error:
+                raise ValueError(f"被试画面绘制失败：{self.participant.error}")
             if self.show_participant and self.participant.flicker and self.participant.screen() != self.display_screen:
                 self.operate("pause")
                 self.show_message("被试屏幕已变化，刺激已暂停。请结束实验后在设备设置中重新选择显示器。", error=True)
@@ -1573,11 +1671,11 @@ class Console(QMainWindow):
             if s.execution != execution:
                 self.start_attempt()
                 return
-            if self.show_participant and self.participant.flicker and s.phase == "running":
+            if self.show_participant and self.participant.moving and s.phase == "running":
                 # The operator waveform can yield to the stimulus. Never throttle
                 # the sample clock, inference, cue transitions or decision feedback.
                 now = time.perf_counter()
-                if self.participant.scene == "grid" and now < self.next_console_draw:
+                if self.participant.scene == "stimulus" and now < self.next_console_draw:
                     return
                 self.next_console_draw = now + .1
             self.clock.setText(f"{s.position/s.rate:.2f} / {s.total/s.rate:.2f} s")
@@ -1679,12 +1777,25 @@ class Console(QMainWindow):
             if self.mode == "experiment":
                 self.run_view.show_fact("arm", text, warn=True)
 
-    def play_sound(self, payload):
+    def play_cue_sound(self):
+        """The target's own sound, once per attempt, when its cue or its period without a cue starts."""
+        s = self.session
+        if s.phase not in ("cue", "running") or self.announced == s.execution:
+            return
+        self.announced = s.execution
+        sound = s.stimuli[s.target].sound if s.target is not None else ""
+        if isinstance(sound, str):
+            if sound:
+                self.play_sound(dict(file=sound), duration(sound))
+        else:
+            self.play_sound(tone_file(s.directory, f"cue-{sound:g}Hz.wav", sound))
+
+    def play_sound(self, payload, seconds=.18):
         if not self.headless and sys.platform == "win32":
             import winsound
             winsound.PlaySound(str(self.session.directory / payload["file"]),
                                winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
-            self.sound_until = time.perf_counter() + .18
+            self.sound_until = time.perf_counter() + seconds
 
     def stop_sound(self):
         if time.perf_counter() < self.sound_until:

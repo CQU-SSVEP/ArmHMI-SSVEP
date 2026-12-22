@@ -52,6 +52,9 @@ def generate(kind, key, name=None):
     if kind == "algorithms":
         manifest.update(output="frequency", requires_frequencies=True)
     elif kind == "paradigms":
+        # Remove "hz" from fields for tasks without flicker, such as motor imagery.
+        manifest["stimuli"] = dict(label="刺激目标", fields=["image", "hz"], default=[
+            dict(name="左", image="@icon/arrow_left", hz=9.25), dict(name="右", image="@icon/arrow_right", hz=11.25)])
         manifest["markers"] = {"trial_start": dict(code=1, label="执行开始"),
                                "trial_end": dict(code=2, label="执行结束")}
     plan = json.loads(DEFAULT_PLAN.read_text(encoding="utf-8"))

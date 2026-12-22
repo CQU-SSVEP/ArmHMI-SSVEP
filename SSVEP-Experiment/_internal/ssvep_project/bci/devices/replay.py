@@ -43,14 +43,15 @@ class RecordedSegment:
     dtype: np.dtype
     info: SignalInfo
     onset: int
-    target_hz: float | None
+    labels: dict
     marker_table: dict
     marker_range: tuple
     file: h5py.File | None = None
 
     @property
     def annotations(self):
-        return {"target_hz": self.target_hz} if self.target_hz is not None else {}
+        """What the recorded trial asked for, as the original run labelled it."""
+        return dict(self.labels)
 
     @property
     def samples(self):
@@ -100,13 +101,15 @@ def load_trial(path: Path, trial: int) -> Replay | RecordedSegment:
                 unit = str(attrs.get("unit", unit))
                 modality = str(attrs.get("modality", modality))
                 marker_range = (0, 0)
+                labels = {}
                 # An execution is a slice, never decode across a pause or trial boundary.
                 if "attempts" in f:
                     count = len(f["attempts"])
                     if 1 <= trial <= count:
                         row = json.loads(f["attempts"][trial-1])
                         start, end = row["start"], row["end"]
-                        onset, target = row["onset"], row.get("target_hz")
+                        onset = row["onset"]
+                        labels = {key: row[key] for key in ("target_hz", "target") if row.get(key) is not None}
                         marker_range = row.get("marker_range", marker_range)
                 if not 1 <= trial <= count:
                     raise ValueError(f"试次范围为 1～{count}")
@@ -116,7 +119,7 @@ def load_trial(path: Path, trial: int) -> Replay | RecordedSegment:
                     raise ValueError("记录的标记区间超出数据长度")
                 info = SignalInfo(source.sample_rate, source.channel_names, unit,
                                   source.candidate_frequencies, modality)
-                return RecordedSegment(path, start, end-start, f["raw_eeg"].dtype, info, onset, target,
+                return RecordedSegment(path, start, end-start, f["raw_eeg"].dtype, info, onset, labels,
                                        json.loads(attrs.get("marker_table", "{}")), tuple(marker_range))
         if not 1 <= trial <= count:
             raise ValueError(f"试次范围为 1～{count}")

@@ -1,6 +1,8 @@
 """Offline event codes belong to the plan. No hardware or timing assumptions."""
 from copy import deepcopy
 
+from .stimuli import entries
+
 # Other names are available to a paradigm or to the operator.
 AUTOMATIC = {
     "trial_start": "执行开始", "onset": "取窗起点", "decision": "算法确认",
@@ -22,6 +24,22 @@ def validate_markers(table):
         if not isinstance(label, str) or not label.strip():
             raise ValueError(f"请填写 {name} 的含义")
         codes.add(code)
+
+
+def run_markers(plan, registry):
+    """The table one run uses: event codes plus the code of each stimulus, sent when its period starts."""
+    table = marker_table(plan, registry)
+    for item in entries(plan):
+        if item.get("code") is not None:
+            # A replayed record already lists the same code. Only a different one is a mistake.
+            if table.get(item["name"], item)["code"] != item["code"]:
+                raise ValueError(f"事件标记和刺激列表都定义了“{item['name']}”，请保留一处")
+            table[item["name"]] = dict(code=item["code"], label=item["name"])
+    try:
+        validate_markers(table)
+    except ValueError as exc:
+        raise ValueError(f"事件标记与刺激的标记码冲突：{exc}") from exc
+    return table
 
 
 def marker_table(plan, registry):

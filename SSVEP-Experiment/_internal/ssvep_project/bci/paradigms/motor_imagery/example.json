@@ -1,0 +1,65 @@
+{
+  "name": "运动想象 · 四类提示",
+  "source": {
+    "kind": "simulated",
+    "rate": 250,
+    "channels": 8,
+    "duration_s": 4,
+    "seed": 1,
+    "trial": 1
+  },
+  "paradigm": {
+    "id": "motor_imagery",
+    "config": {
+      "stimuli": [
+        {
+          "name": "左手",
+          "image": "@icon/left_hand",
+          "motion": true,
+          "code": 11
+        },
+        {
+          "name": "右手",
+          "image": "@icon/right_hand",
+          "motion": true,
+          "code": 12
+        },
+        {
+          "name": "双脚",
+          "image": "@icon/feet",
+          "motion": true,
+          "code": 13
+        },
+        {
+          "name": "静息",
+          "image": "@icon/rest",
+          "motion": false,
+          "code": 14
+        }
+      ],
+      "cue_s": 1.5,
+      "active_s": 4,
+      "rest_s": 2,
+      "repeats": 5,
+      "before": [
+        {
+          "kind": "fixation",
+          "seconds": 1.5
+        },
+        {
+          "kind": "tone",
+          "seconds": 0.3
+        }
+      ]
+    }
+  },
+  "schedule": {
+    "blocks": 2,
+    "shuffle": true,
+    "block_rest_s": 60
+  },
+  "window_s": 2,
+  "step_s": 0.25,
+  "algorithm": null,
+  "feedback": []
+}

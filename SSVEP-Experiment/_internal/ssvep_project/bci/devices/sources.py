@@ -19,6 +19,8 @@ def validate_source(item, samples, *, allow_missing=False):
     kind = source_kind(item)
     if type(item.get("trial")) is not int or item["trial"] < 1:
         raise ValueError("试次编号无效")
+    if "stimulus" in item and not isinstance(item["stimulus"], str):
+        raise ValueError("的 stimulus 应为刺激名称")
     if kind == "simulated":
         if "file" in item:
             raise ValueError("模拟信号不能同时选择文件")

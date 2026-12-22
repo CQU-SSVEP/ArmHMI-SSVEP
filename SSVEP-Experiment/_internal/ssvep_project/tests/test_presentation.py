@@ -19,7 +19,9 @@ from bci.app import Console
 from bci.device_ui import DeviceSettings
 from bci.plan_editor import ComponentEditor
 from bci.plans import PRESENTATION_PLAN, read_plan, save_plan, validate
-from bci.presentation import Participant, check_refresh, luminance
+from bci.stimuli import Stimulus
+from bci.drawing import luminance
+from bci.presentation import Participant, check_refresh
 from bci.session import Session
 
 
@@ -132,11 +134,11 @@ class PresentationTests(QtCase):
         s, view = ui.session, ui.participant
         self.assertEqual(view.scene, "text")
         self.until(ui, lambda: s.phase == "cue")
-        self.assertEqual((view.scene, view.detail), ("cue", 13.25))
-        self.until(ui, lambda: view.scene == "grid")
+        self.assertEqual((view.scene, view.stimuli[view.target].hz), ("cue", 13.25))
+        self.until(ui, lambda: view.scene == "stimulus")
         self.assertIsNone(view.detail)
         self.until(ui, lambda: view.scene == "feedback")
-        self.assertEqual(view.detail, 13.25)
+        self.assertEqual(view.stimuli[view.detail].hz, 13.25)
         self.until(ui, lambda: s.phase == "rating")
         QTest.keyClick(view, Qt.Key.Key_2)
         self.assertEqual(s.phase, "rest")
@@ -225,11 +227,11 @@ class PresentationTests(QtCase):
 
     def test_draw_timestamps_are_scoped_to_stimulation(self):
         view = Participant()  # render into a pixmap only
-        view.frequencies = (10.,)
+        view.prepare([Stimulus("01", 10.)], None, flicker=True)
         view.flicker = True
         view.onset, view.end = 10, 12
         view.execution = 2
-        view.present("grid")
+        view.present("stimulus")
         with patch("bci.presentation.perf_counter", side_effect=[9., 10.025, 10.075, 12.]):
             for _ in range(4):
                 view.grab()

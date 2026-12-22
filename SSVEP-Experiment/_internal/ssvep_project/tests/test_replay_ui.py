@@ -470,7 +470,8 @@ class ConsoleTest(QtCase):
             ui.save_to(path)
             self.assertEqual(read_plan(path)["source"]["channels"], 3)
             self.assertFalse(ui.flicker_line.isVisibleTo(ui.form))
-            self.assertFalse(ui.paradigms.model().item(0).isEnabled())
+            # Both paradigms bring their own list, so neither needs a recording.
+            self.assertTrue(all(ui.paradigms.model().item(i).isEnabled() for i in range(ui.paradigms.count())))
             ui.button.click()
             self.complete(ui)
             self.assertEqual(len(ui.values.value), 3)

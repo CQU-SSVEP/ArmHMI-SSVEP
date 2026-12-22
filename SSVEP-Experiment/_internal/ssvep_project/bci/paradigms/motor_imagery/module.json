@@ -1,0 +1,103 @@
+{
+  "id": "motor_imagery",
+  "name": "运动想象",
+  "version": "1.0.0",
+  "active": "想象",
+  "stimuli": {
+    "label": "想象类别",
+    "fields": [
+      "image",
+      "motion",
+      "sound",
+      "code"
+    ],
+    "default": [
+      {
+        "name": "左手",
+        "image": "@icon/left_hand",
+        "motion": true,
+        "code": 11
+      },
+      {
+        "name": "右手",
+        "image": "@icon/right_hand",
+        "motion": true,
+        "code": 12
+      },
+      {
+        "name": "双脚",
+        "image": "@icon/feet",
+        "motion": true,
+        "code": 13
+      },
+      {
+        "name": "静息",
+        "image": "@icon/rest",
+        "motion": false,
+        "code": 14
+      }
+    ]
+  },
+  "parameters": {
+    "cue_s": {
+      "type": "float",
+      "label": "提示时长 / s",
+      "help": "显示类别图标，提示被试准备想象什么",
+      "default": 1.5,
+      "min": 0,
+      "max": 120
+    },
+    "active_s": {
+      "type": "float",
+      "label": "想象时长 / s",
+      "help": "开始记录并想象动作的时长。回放文件时以文件长度为准",
+      "default": 4,
+      "min": 0.5,
+      "max": 120
+    },
+    "rest_s": {
+      "type": "float",
+      "label": "试次后休息 / s",
+      "default": 2,
+      "min": 0,
+      "max": 120
+    },
+    "repeats": {
+      "type": "int",
+      "label": "每类次数",
+      "help": "一组里每个类别出现几次",
+      "default": 5,
+      "min": 1,
+      "max": 100
+    },
+    "during": {
+      "type": "choice",
+      "label": "想象时显示",
+      "help": "图标会按类别设置播放动画，十字则只保留注视点",
+      "choices": [
+        "图标",
+        "注视十字"
+      ],
+      "default": "图标"
+    },
+    "show_name": {
+      "type": "bool",
+      "label": "图标下显示名称",
+      "default": true
+    }
+  },
+  "markers": {
+    "trial_start": {
+      "code": 1,
+      "label": "执行开始"
+    },
+    "onset": {
+      "code": 2,
+      "label": "想象开始"
+    },
+    "trial_end": {
+      "code": 3,
+      "label": "执行结束"
+    }
+  }
+}

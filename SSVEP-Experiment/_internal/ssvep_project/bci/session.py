@@ -3,7 +3,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 import random
 from time import perf_counter
@@ -12,12 +12,13 @@ import numpy as np
 
 from . import __version__
 from .devices.sources import open_source, source_kind
-from .markers import AUTOMATIC, marker_table
+from .markers import AUTOMATIC, run_markers
 from .modules import Prediction, Registry
 from .performance import Performance
 from .parameters import parameters
 from .portable import differences, provenance
-from .plans import DEFAULT_PLAN, expand, filter_feedback, read_plan, schedule, sources, validate
+from .plans import DEFAULT_PLAN, expand, filter_feedback, read_plan, schedule, trial_items, validate
+from .stimuli import by_frequency, entries, find_target, read_stimuli
 from .storage.record import Record
 
 HISTORY_LIMIT = 128
@@ -45,12 +46,12 @@ class RunSetup:
         self.registry = registry or Registry()
         self.plan = deepcopy(plan)
         validate(self.plan, self.registry)
-        self.markers = marker_table(self.plan, self.registry)
+        self.markers = run_markers(self.plan, self.registry)
         self.schedule = schedule(self.plan)
         self.seed = seed
         # Planned trials in run order. Each list entry is opened once and shared by its repeats.
-        self.items = sources(self.plan)
-        self.order = expand(self.plan, seed)
+        self.items = trial_items(self.plan, self.registry)
+        self.order = expand(self.plan, seed, len(self.items))
         self.sources = [self.items[index] for _, index in self.order]
         self.blocks = [block for block, _ in self.order]
         opened = []
@@ -63,7 +64,7 @@ class RunSetup:
             except (ValueError, OSError) as exc:
                 raise ValueError(f"第 {number} 项：{exc}") from exc
         self.trials = [opened[index] for _, index in self.order]
-        self.info = info = self.trials[0].info
+        info = self.trials[0].info
         self.rate = info.rate
         self.width = round(plan["window_s"] * self.rate)
         self.step = round(plan["step_s"] * self.rate)
@@ -76,6 +77,7 @@ class RunSetup:
                 raise ValueError(f"第 {number} 项没有可回放的信号")
             if plan["algorithm"] and source.onset + self.width > source.sample_count:
                 raise ValueError(f"第 {number} 项不足一个完整窗口")
+        self._choose_stimuli(info, opened)
 
         filter_feedback(self.plan, self.registry)
         self.provenance = provenance(self.plan, self.registry)
@@ -88,6 +90,35 @@ class RunSetup:
         self.reuse = callable(getattr(self.algorithm, "reset_trial", None))
         self.outputs = [(entry["id"], self._build("feedback", entry, resources))
                         for entry in self.plan["feedback"]]
+
+    def _choose_stimuli(self, info, opened):
+        """Match the stimulus list to the signal. Modules get the shown frequencies as candidates, never a target."""
+        paradigm = self.plan["paradigm"]
+        custom = bool(entries(self.plan))
+        self.stimuli = read_stimuli(paradigm.get("config", {}), info.frequencies) if paradigm else ()
+        shown = tuple(s.hz for s in self.stimuli if s.hz is not None)
+        if custom and shown:
+            recorded = read_stimuli({}, info.frequencies)
+            missing = [hz for hz in shown if recorded and by_frequency(recorded, hz) is None]
+            if missing:
+                raise ValueError(f"信号文件不包含 {'、'.join(f'{hz:g}' for hz in missing)} Hz。"
+                                 "请改用文件中的频率，或改用模拟信号")
+            info = replace(info, frequencies=shown)
+        self.info = info
+        wanted = []
+        for number, (item, source) in enumerate(zip(self.items, opened), 1):
+            try:
+                index = find_target(self.stimuli, item, source.annotations, custom) if paradigm else None
+            except ValueError as exc:
+                raise ValueError(f"第 {number} 项：{exc}") from exc
+            labels = dict(source.annotations)
+            if custom and index is not None:
+                chosen = self.stimuli[index]
+                labels["target"] = chosen.name
+                if chosen.hz is not None:
+                    labels["target_hz"] = chosen.hz
+            wanted.append((index, labels))
+        self.targets = [wanted[index] for _, index in self.order]
 
     def _build(self, kind, entry, resources):
         if not entry:
@@ -163,7 +194,7 @@ class Session(RunSetup):
                             mode="offline", purpose=purpose, external_output=bool(devices))
             if devices:
                 snapshot["devices"] = dict(devices)
-            self.record = Record(Path(output), self.source, snapshot)
+            self.record = Record(Path(output), self.source, self.info, snapshot)
             self.directory = self.record.directory
             self.resources = stack.pop_all()
         try:
@@ -174,6 +205,12 @@ class Session(RunSetup):
         except Exception as exc:
             self.finish("failed", str(exc))
             raise
+
+    @property
+    def active_name(self):
+        """What the participant does while the signal is recorded, as the paradigm calls it."""
+        paradigm = self.plan["paradigm"]
+        return self.registry.entries["paradigms", paradigm["id"]].get("active", "刺激") if paradigm else "回放"
 
     @property
     def done(self):
@@ -190,6 +227,8 @@ class Session(RunSetup):
 
     def _begin(self, source_start=0):
         self.source = self.trials[self.index]
+        # The operator, the participant's screen and the record see the target. Modules never do.
+        self.target, self.labels = self.targets[self.index]
         self.source_start = source_start
         self.onset = max(0, self.source.onset - source_start)
         self.total = self.source.sample_count - source_start
@@ -269,7 +308,7 @@ class Session(RunSetup):
         self.trace_end += len(block)
 
     def _announce(self):
-        self._event("trial_start", phase=self.phase, **self.source.annotations,
+        self._event("trial_start", phase=self.phase, **self.labels,
                     source_trial=self.sources[self.index]["trial"], source_start=self.source_start,
                     block=self.blocks[self.index], item=self.order[self.index][1] + 1)
         if self.component:
@@ -330,6 +369,8 @@ class Session(RunSetup):
         self.onset_pending = False
         if "onset" in self.markers:
             self._marker("onset", self.onset)
+        if self.target is not None and self.stimuli[self.target].code is not None:
+            self._marker(self.stimuli[self.target].name, self.onset)
 
     def _retire(self):
         # Detach the old future before making another attempt eligible for feedback.
@@ -364,7 +405,7 @@ class Session(RunSetup):
         self.performance.waiting(0)
         row = dict(**self.identity, start=self.offset, end=self.offset+self.position,
                    source_start=self.source_start, source_trial=self.sources[self.index]["trial"],
-                   block=self.blocks[self.index], onset=self.onset, **self.source.annotations,
+                   block=self.blocks[self.index], onset=self.onset, **self.labels,
                    status=status, valid=status == "complete" and not self.invalid,
                    invalid=self.invalid, decision=self.last_decision, windows=self.window_count)
         if self.rating_duration and self.ask_rating:
