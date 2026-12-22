@@ -1,6 +1,6 @@
 # 接入自己的实验模块
 
-当前接口以 [modules.py](modules.py) 和 [Session](session.py) 为准。已有组件能完成的实验，优先在[方案页](README.md#编辑与运行方案)配置，或直接[用代码编写方案](README.md#用代码编写方案)。需要新行为时，选下面一类模块。
+当前接口以 [modules.py](modules.py) 和 [Session](session.py) 为准。已有组件能完成的实验，优先在[任务页](README.md#编辑与运行任务)配置，或直接[用代码编写任务](README.md#用代码编写任务)。需要新行为时，选下面一类模块。
 
 | 想改变什么 | 目录 | 入口返回值 | 示例 |
 |---|---|---|---|
@@ -8,7 +8,7 @@
 | 试次准备、提示、确认后的行为 | `paradigms/<id>/` | 有 `after_decision(decision)` 的对象 | [整段取窗](templates/paradigms.py) |
 | 收到一次新决策后如何反馈 | `feedback/<id>/` | 可调用对象 `preview(decision, directory)` | [生成确认音](templates/feedback.py) |
 
-一份方案可选一个范式、一个算法、多个反馈。多模型融合在单个算法模块内部完成。操作台支持频率、类别、标量和向量。新增被试刺激类型、任意分支流程或硬件输出需要讨论底座接口。
+一个任务可选一个范式、一个算法、多个反馈。多模型融合在单个算法模块内部完成。操作台支持频率、类别、标量和向量。新增被试刺激类型、任意分支流程或硬件输出需要讨论底座接口。
 
 ## 从零跑通一个算法
 
@@ -44,18 +44,18 @@ Set-Location .\SSVEP-Experiment\_internal\ssvep_project
 & $py -B -m bci.new_module feedback lab_chime --name "确认音练习"
 ```
 
-创建后重启应用。方案页左侧可选范式、算法和反馈。在首页用“打开其他方案…”加载模块的 `example.json`，即可带入该示例的专属参数。切换模块时使用新模块自己的配置或默认值。
+创建后重启应用。任务页左侧可选范式、算法和反馈。在首页用“打开已有文件…”加载模块的 `example.json`，即可带入该示例的专属参数。切换模块时使用新模块自己的配置或默认值。
 
 ## 一个目录交付什么
 
 - `module.json` 只放发现信息，例如 `{"id":"lab_spectrum","name":"频谱练习","version":"0.1.0"}`。标识与目录名一致，在同类中唯一，提交后保持稳定。改变行为时更新版本。
 - `module.py` 提供 `create(config, info)`。实现代码和辅助文件放在同一目录，内部使用相对导入。无需注册到主窗口。扫描只读清单，创建选中模块时才导入 Python。
-- `example.json` 保存最小回放方案。参数写在相应模块的 `config` 内。内置样本使用 `@samples/`，外部信号文件相对于方案目录解析。模型与素材请声明为 `file` 类型，以便重选、迁移和核对。
+- `example.json` 保存最小回放任务。参数写在相应模块的 `config` 内。内置样本使用 `@samples/`，外部信号文件相对于任务目录解析。模型与素材请声明为 `file` 类型，以便重选、迁移和核对。
 - `test_replay.py` 和 `README.md` 应随实现一起改。写清输入、依赖、参数默认值、预期判定和复现命令。不要把模板断言当成新算法的验收标准。
 
 ## 声明可配置参数
 
-在 `module.json` 增加可选的 `parameters`。范式、算法和反馈使用相同格式。重启后选中模块，参数会直接显示在方案页左侧该模块下方。`label` 会作为输入框的名称，建议不超过 7 个汉字。可选的 `help` 显示为鼠标提示。下面展示带权重的算法可用的字段，按需取用。
+在 `module.json` 增加可选的 `parameters`。范式、算法和反馈使用相同格式。重启后选中模块，参数会直接显示在任务页左侧该模块下方。`label` 会作为输入框的名称，建议不超过 7 个汉字。可选的 `help` 显示为鼠标提示。下面展示带权重的算法可用的字段，按需取用。
 
 ```json
 {
@@ -68,13 +68,13 @@ Set-Location .\SSVEP-Experiment\_internal\ssvep_project
 ```
 
 - 每项需要 `type` 和 `default`，可提供 `label`。另支持 `int`、`bool`、`str`。数值可设包含边界的 `min`、`max`。`choice` 使用字符串列表。`window_s` 由底座提供。
-- 方案的 `config` 覆盖默认值，未声明的私有字段仍会原样传递。普通相对路径仍按模块目录解析。底座在初始化前检查文件并将绝对路径传给 `create`。模型权重和个人路径不得随代码提交。
+- 任务的 `config` 覆盖默认值，未声明的私有字段仍会原样传递。普通相对路径仍按模块目录解析。底座在初始化前检查文件并将绝对路径传给 `create`。模型权重和个人路径不得随代码提交。
 - 在 `create(config, info)` 中检查模型输入、通道顺序、依赖和设备可用性，失败时抛出含修复建议的异常。设备选项由算法解释，建议自动模式在 CUDA 不可用时回退 CPU。底座不导入深度学习框架。
 - 运行 `python -B -m bci --check --plan bci/algorithms/lab_spectrum/example.json`。预检与实际启动共用数据源和模块初始化，预检完成即释放，不创建记录、不调用 `predict` 或反馈。单独预检和正式启动是两次独立加载。
 
 ## 交接与复现
 
-- 用 [导出方案目录](README.md#迁移实验方案) 或 `export_plan(plan, destination)` 交接。算法的 `file` 参数进入 `models/`，范式与反馈的文件进入 `assets/`。目录只在需要时创建。模块代码和依赖仍由平台提供。
+- 用 [导出任务目录](README.md#迁移实验任务) 或 `export_plan(plan, destination)` 交接。算法的 `file` 参数进入 `models/`，范式与反馈的文件进入 `assets/`。目录只在需要时创建。模块代码和依赖仍由平台提供。
 - 例如导出后的 `"weights": "@plan/models/model.pt"` 从 `experiment.json` 所在目录解析。不要在模块内拼接个人路径。私有字段原样保留，导出前检查其中是否含敏感信息或未声明的外部资源。
 - `saved_with` 记录导出时的平台版本、模块版本和文件 SHA-256。运行快照 `provenance` 记录实际值。更换同名模型也会产生警告。版本号来自模块清单，模块行为变化时请更新版本。
 - `revision` 由有效配置、文件名和已声明资源的内容标识计算。界面显示前 12 位。信号只计文件名和试次，不扫描大体积原始文件。核对原始数据是否相同需另行比较。检查和启动时会读取模型与素材，运行中请勿替换文件。
@@ -83,14 +83,14 @@ Set-Location .\SSVEP-Experiment\_internal\ssvep_project
 
 [SignalSource](modules.py) 表示一段长度已知的离线信号。[文件](devices/replay.py)和[模拟器](devices/simulated.py)共用同一会话、时钟、窗口与记录逻辑。入口见 [open_source](devices/sources.py)。当前不提供硬件驱动。
 
-- 旧方案 `{"file":"@samples/target_03_13.25Hz.mat","trial":1}` 仍然有效，省略 `kind` 等同于 `"file"`。HDF5 文件的试次号对应执行号。
-- [模拟方案](algorithms/channel_rms/example.json)使用 `{"kind":"simulated","channels":4,"rate":256,"duration_s":6,"seed":42,"trial":1}`。采样率以 Hz 为单位。模拟器按种子、试次和绝对采样下标生成波形。切换来源时替换整个 `source`，不要混用文件和模拟字段。
+- 旧任务 `{"file":"@samples/target_03_13.25Hz.mat","trial":1}` 仍然有效，省略 `kind` 等同于 `"file"`。HDF5 文件的试次号对应执行号。
+- [模拟任务](algorithms/channel_rms/example.json)使用 `{"kind":"simulated","channels":4,"rate":256,"duration_s":6,"seed":42,"trial":1}`。采样率以 Hz 为单位。模拟器按种子、试次和绝对采样下标生成波形。切换来源时替换整个 `source`，不要混用文件和模拟字段。
 - 适配器提供 `info`、`sample_count`、`dtype`、`onset` 和仅供记录及呈现使用的 `annotations`。`read(start, stop)` 返回源内左闭右开区间，形状为 `(stop - start, 通道数)`。会话只请求本次新到达的样本，从已记录的数据中取完整窗口。每次恢复或重做都重新计算窗口边界。
 - 用 `python -m bci --simulate --headless --fast` 验证内置多通道示例。加上 `--algorithm 模块标识` 即可替换为不依赖候选频率的算法。训练、采集设备和外设不参与这条路径。
 
 ## Python 接口与职责
 
-`config` 是该模块参数的副本。每次创建时只传配置和只读的 `SignalInfo`，包含采样率 `rate`（Hz）、按列排列的 `channels`、单位 `unit`、模态 `modality` 和可为空的候选频率 `frequencies`。算法另收到方案的 `window_s`。不要从样本文件名、真实标签或后续数据推断答案。
+`config` 是该模块参数的副本。每次创建时只传配置和只读的 `SignalInfo`，包含采样率 `rate`（Hz）、按列排列的 `channels`、单位 `unit`、模态 `modality` 和可为空的候选频率 `frequencies`。算法另收到任务的 `window_s`。不要从样本文件名、真实标签或后续数据推断答案。
 
 ### 算法
 
@@ -113,13 +113,13 @@ prediction = Prediction(value=13.25, score=0.48, decision=None, details={"streak
 
 ### 范式
 
-每个会话创建一次。可复用 [CuedParadigm](components.py) 的 `before`、`cue_s`、`rest_s`、`rating_s`、`rating_every`、布局和相位设置，或直接实现 `after_decision`。查看[组件示例方案](examples/ssvep/presentation.json)。
+每个会话创建一次。可复用 [CuedParadigm](components.py) 的 `before`、`cue_s`、`rest_s`、`rating_s`、`rating_every`、布局和相位设置，或直接实现 `after_decision`。查看[组件示例任务](examples/ssvep/presentation.json)。
 
 收到决策后返回 `"feedback"` 会停止本试次的新取窗，保留信号到试次结束。返回 `"running"` 会继续取窗。两种返回值都会分发当前决策。暂停和重做由会话管理。跨试次复用的范式实例不应保存算法命中次数。
 
 #### 刺激列表
 
-范式在 `module.json` 声明 `stimuli` 后，方案页会出现对应的一行和编辑窗口，无需写界面代码。`fields` 决定编辑窗口有哪些列，`default` 是新选用该范式时的列表。可选的 `active` 是刺激阶段在运行页上的名称，默认“刺激”。
+范式在 `module.json` 声明 `stimuli` 后，任务页会出现对应的一行和编辑窗口，无需写界面代码。`fields` 决定编辑窗口有哪些列，`default` 是新选用该范式时的列表。可选的 `active` 是刺激阶段在运行页上的名称，默认“刺激”。
 
 ```json
 {
@@ -169,7 +169,7 @@ def draw(self, painter, rect, scene):
 
 ### 离线事件与 Marker
 
-范式的 `module.json` 可声明默认 `markers`。方案中的同名字段整体覆盖默认表，`{}` 停用所有编码。每张表独立使用非负整数，同一张表内编码不可重复。未声明表的旧方案照常生成事件日志。
+范式的 `module.json` 可声明默认 `markers`。任务中的同名字段整体覆盖默认表，`{}` 停用所有编码。每张表独立使用非负整数，同一张表内编码不可重复。未声明表的旧任务照常生成事件日志。
 
 ```json
 {
@@ -208,7 +208,7 @@ def after_decision(self, decision):
 | `{"kind":"text","text":"静息"}` | 操作台显示本次反馈摘要 |
 | `{"kind":"highlight","frequency":13.25}` | 高亮对应的候选频率 |
 | `{"kind":"sound","file":"lab_chime.wav"}` | 由界面处理本次目录里的音频，离屏时只写文件 |
-| `{"kind":"arm","command":"LEFT"}` | 由平台按本机“设备设置 → 机械臂”发出或只记录，见[机械臂指令](feedback/arm_command/README.md) |
+| `{"kind":"arm","command":"LEFT"}` | 由平台按本机“系统设置 → 机械臂”发出或只记录，见[机械臂指令](feedback/arm_command/README.md) |
 
 使用独立文件名，避免多路输出相互覆盖。工厂、范式和反馈都在主线程运行，避免阻塞或直接操纵 Qt、串口、网络与播放器。设备输出只由平台执行，结果作为 `output` 事件写入记录，模块本身不连接设备。模块可实现无参 `close()`。复用实例在会话结束后释放，逐次新建的算法在换次时释放，底座始终等该实例的推理结束再关闭。可选依赖在选用模块时加载。离屏运行仍会执行所选模块的 Python 代码。
 
@@ -229,4 +229,4 @@ def after_decision(self, decision):
 & $py -B -m unittest discover -s tests -v
 ```
 
-若看不到新模块，先核对目录名、清单、入口和启动时的错误提示，随后重启。若只在选用时失败，检查依赖和 `create` 返回类型。若预测存在但没有反馈，先查 `decision` 和方案中启用的反馈列表。
+若看不到新模块，先核对目录名、清单、入口和启动时的错误提示，随后重启。若只在选用时失败，检查依赖和 `create` 返回类型。若预测存在但没有反馈，先查 `decision` 和任务中启用的反馈列表。

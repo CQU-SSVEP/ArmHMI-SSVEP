@@ -6,24 +6,26 @@
 
 **手册**　[使用手册](docs/manual/使用手册.md)（[PDF](docs/manual/使用手册.pdf)）介绍现有功能和操作方法；[设计手册](docs/manual/设计手册.md)（[PDF](docs/manual/设计手册.pdf)）介绍设计思路、架构、产品设计要素和开发进度。
 
-![首页列出方案、本机设备和最近实验](docs/home.png)
+![首页显示系统状态、实验任务和最近实验](docs/home.png)
 
 在 [Releases](https://github.com/CQU-SSVEP/ArmHMI-SSVEP/releases) 下载压缩包，解压后双击 **脑机实验平台.exe** 打开首页，不需要安装 Python。开发者可在配好独立环境后双击 [启动离线闭环.cmd](启动离线闭环.cmd) 从源码运行。打包方法见 [release/README.md](release/README.md)。
 
-在首页双击一个方案。方案页左侧集中了数据、试次安排、试次流程、算法和反馈的全部设置。点“试跑”检查一个试次，点“开始实验…”按组数和顺序自动跑完全部试次。被试屏幕、机械臂和 Recorder 在首页“设备设置…”配置一次。此入口使用文件回放或模拟信号，默认不向外设发送。
+首页显示系统状态、自己的实验任务和最近实验。点“从模板新建”选 SSVEP、运动想象或连续解码，改好设置后保存；已有任务双击修改。任务页左侧集中了数据、试次安排、试次流程、算法和反馈的全部设置。点“试跑”检查一个试次，点“开始实验…”按组数和顺序自动跑完全部试次。被试屏幕、机械臂和 Recorder 在“系统设置…”配置一次。此入口使用文件回放或模拟信号，默认不向外设发送。
 
 ![正式实验的运行页](docs/run.png)
 
-- **用代码写方案**　方案是一个 JSON 文件，可用文本编辑器或 AI 直接写，保存后界面自动载入。见[用代码编写方案](SSVEP-Experiment/_internal/ssvep_project/bci/README.md#用代码编写方案)。
+- **用代码写任务**　任务是一个 JSON 文件，可用文本编辑器或 AI 直接写，保存后界面自动载入。见[用代码编写任务](SSVEP-Experiment/_internal/ssvep_project/bci/README.md#用代码编写任务)。
 - **运行页**　显示第几组第几个试次、剩余时间、信号和两端记录状态。只有暂停和中止：刺激中暂停即作废，继续时重做本试次。
-- **仿真机械臂**　反馈选“机械臂指令”，设备设置选“仿真机械臂（MuJoCo）”后，判定结果驱动 [`mujoco_arm`](SSVEP-Experiment/_internal/ssvep_project/mujoco_arm/README.md) 中的 Panda 仿真。exe 已自带；从源码运行时 `mujoco` 需装在独立环境，见[安装仿真机械臂](SSVEP-Experiment/_internal/ssvep_project/bci/README.md#安装仿真机械臂)。
-- **Recorder 连接检查**　在设备设置中检查 Recorder 是否在转发数据。实时采集尚未接入。
+- **仿真机械臂**　反馈选“机械臂指令”，系统设置选“仿真机械臂（MuJoCo）”后，判定结果驱动 [`mujoco_arm`](SSVEP-Experiment/_internal/ssvep_project/mujoco_arm/README.md) 中的 Panda 仿真。exe 已自带；从源码运行时 `mujoco` 需装在独立环境，见[安装仿真机械臂](SSVEP-Experiment/_internal/ssvep_project/bci/README.md#安装仿真机械臂)。
+- **Recorder 连接检查**　在系统设置中检查 Recorder 是否在转发数据。实时采集尚未接入。
 
-**换电脑运行**　点击“更多 → 导出方案到其他电脑”，复制整个目录，在目标电脑打开 `experiment.json` 并执行“实验前检查”。模型与素材按模块声明收集，外部原始信号默认不复制。详见[迁移实验方案](SSVEP-Experiment/_internal/ssvep_project/bci/README.md#迁移实验方案)。
+**换电脑运行**　点击“更多 → 导出任务到其他电脑”，复制整个目录，在目标电脑打开 `experiment.json` 并执行“实验前检查”。模型与素材按模块声明收集，外部原始信号默认不复制。详见[迁移实验任务](SSVEP-Experiment/_internal/ssvep_project/bci/README.md#迁移实验任务)。
 
 在“试次流程 → 事件标记”中设置软件 Marker。运行时点击“更多 → 运行监测”查看最近标记、延迟和积压。[离线长记录验证](SSVEP-Experiment/_internal/ssvep_project/bci/README.md#长记录验证) 提供 60 分钟模拟样例。
 
-**回看历史实验**　点击[实验记录](SSVEP-Experiment/_internal/ssvep_project/bci/README.md#回看实验记录)，按被试、方案或日期搜索。选中一次执行，再点预测窗口、标记或反馈，核对对应信号。“载入回放”会把所选执行带回控制台，手动开始后另存新记录。
+**回看历史实验**　点击[实验记录](SSVEP-Experiment/_internal/ssvep_project/bci/README.md#回看实验记录)，按被试、任务或日期搜索。选中一次执行，再点预测窗口、标记或反馈，核对对应信号。“载入回放”会把所选执行带回控制台，手动开始后另存新记录。
+
+**分析数据**　在首页点[数据分析](SSVEP-Experiment/_internal/ssvep_project/bci/README.md#数据分析)，查看正确率、混淆矩阵、ITR、频谱和波形，或换参数重新解码，可导出 CSV。波形可以滤波和缩放，只影响显示，不改数据。
 
 首次安装、无界面运行和复查记录见[离线实验说明](SSVEP-Experiment/_internal/ssvep_project/bci/README.md)。另见[架构与模块接入](ARCHITECTURE.md)和[需求与验收场景](REQUIREMENTS.md)。
 
@@ -41,7 +43,7 @@ flowchart TD
 
 所有改动都走 PR。负责人授权后，AI 才能审查和试跑待合并版本。需要修改时，继续推送到原个人分支，更新同一个 PR。
 
-**开发自己的算法、范式或反馈**　先读 [AI Agent 工作约定](AGENTS.md)和[模块开发指南](SSVEP-Experiment/_internal/ssvep_project/bci/DEVELOPMENT.md)。生成器会在一个新目录中建立入口、样例方案、测试和说明。重启后可在界面选择。
+**开发自己的算法、范式或反馈**　先读 [AI Agent 工作约定](AGENTS.md)和[模块开发指南](SSVEP-Experiment/_internal/ssvep_project/bci/DEVELOPMENT.md)。生成器会在一个新目录中建立入口、样例任务、测试和说明。重启后可在界面选择。
 
 ## 原有便携包
 

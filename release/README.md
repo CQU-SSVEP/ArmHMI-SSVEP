@@ -12,9 +12,9 @@ py -3.12 release\build.py --work D:\build\bci
 脑机实验平台/
 ├── 脑机实验平台.exe
 ├── 先看这里.txt、使用手册.pdf
-├── app/          平台源码、示例方案和样本。新模块放在 app/bci/ 下，重启后可选
+├── app/          平台源码、任务模板和样本。新模块放在 app/bci/ 下，重启后可选
 ├── _internal/    Python 和依赖库
-└── 实验数据/      首次启动时创建：记录、方案库、设备设置、运行日志
+└── 实验数据/      首次启动时创建：记录、任务、系统设置、运行日志
 ```
 
 模块可使用 Python 标准库、NumPy、SciPy、h5py、PySide6 和 MuJoCo。需要其他库时，加到 `release/requirements.txt` 和 `release/platform.spec` 后重新打包。
