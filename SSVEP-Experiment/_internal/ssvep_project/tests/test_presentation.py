@@ -10,7 +10,8 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 import h5py
 import numpy as np
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtTest import QTest
 from tests.qt_case import QtCase
 from PySide6.QtWidgets import QApplication
@@ -20,12 +21,28 @@ from bci.device_ui import DeviceSettings
 from bci.plan_editor import ComponentEditor
 from bci.plans import PRESENTATION_PLAN, read_plan, save_plan, validate
 from bci.stimuli import Stimulus
-from bci.drawing import luminance
+from bci.drawing import luminance, write
 from bci.presentation import Participant, check_refresh
 from bci.session import Session
 
 
 class PresentationTests(QtCase):
+
+    def test_rotated_text_is_drawn(self):
+        def dark(scale, angle):
+            image = QImage(200, 200, QImage.Format.Format_RGB32)
+            image.fill(QColor("white"))
+            p = QPainter(image)
+            p.translate(100, 100)
+            p.scale(scale, scale)
+            p.rotate(angle)
+            write(p, QRectF(-90, -90, 180, 180), "ABC", 30, "black")
+            p.end()
+            return any(QColor(image.pixel(x, y)).lightness() < 128 for x in range(0, 200) for y in range(0, 200))
+
+        for angle in (0, 90, 180, 270):
+            self.assertTrue(dark(1, angle), angle)
+        self.assertFalse(dark(.15, 0))  # too small to read
 
     def setUp(self):
         tmp = TemporaryDirectory()

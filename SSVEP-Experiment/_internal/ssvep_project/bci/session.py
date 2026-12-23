@@ -213,6 +213,12 @@ class Session(RunSetup):
         return self.registry.entries["paradigms", paradigm["id"]].get("active", "刺激") if paradigm else "回放"
 
     @property
+    def classifies(self):
+        """Whether an algorithm names a target, so that its decisions can be right or wrong."""
+        algorithm = self.plan["algorithm"]
+        return bool(algorithm) and self.registry.entries["algorithms", algorithm["id"]].get("output") != "channels"
+
+    @property
     def done(self):
         return self.summary is not None
 

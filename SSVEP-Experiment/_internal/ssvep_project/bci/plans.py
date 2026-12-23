@@ -186,18 +186,18 @@ def selections(plan):
 
 def validate(plan, registry=None, *, allow_missing=False):
     if not isinstance(plan, dict) or not isinstance(plan.get("name"), str) or not plan["name"].strip():
-        raise ValueError("请输入方案名称")
+        raise ValueError("请输入任务名称")
     if ("trials" in plan) == ("source" in plan):
-        raise ValueError("方案应提供试次列表或单个样本")
+        raise ValueError("任务应提供试次列表或单个样本")
     validate_markers(plan.get("markers", {}))
     saved = plan.get("saved_with", {})
     if not isinstance(saved, dict) or not all(isinstance(saved.get(k, {}), dict) for k in ("modules", "files")):
-        raise ValueError("方案版本信息格式有误")
+        raise ValueError("任务版本信息格式有误")
     items = sources(plan)
     if not isinstance(items, list) or not items:
         raise ValueError("请至少添加一个试次")
     if len(items) > 1 and not plan["paradigm"]:
-        raise ValueError("多试次方案需要选择范式")
+        raise ValueError("多试次任务需要选择范式")
     if "schedule" in plan and schedule(plan) != SCHEDULE and not plan["paradigm"]:
         raise ValueError("分组或随机顺序需要选择范式")
     for idx, item in enumerate(items, 1):
@@ -227,7 +227,7 @@ def validate(plan, registry=None, *, allow_missing=False):
                 if registry.requires_frequencies(kind, name) and not all("hz" in item for item in entries(plan)):
                     raise ValueError("请为每个刺激目标填写频率 hz")
             elif simulated and registry.requires_frequencies(kind, name):
-                raise ValueError(f"模拟信号没有候选频率，请更换模块 {name} 或选择多通道模拟方案")
+                raise ValueError(f"模拟信号没有候选频率，请更换模块 {name}，或用“连续解码”模板新建任务")
     if plan["paradigm"] and plan["paradigm"]["id"] == "ssvep_selection":
         validate_presentation(plan["paradigm"].get("config", {}))
     if plan["paradigm"] and "stimuli" in plan["paradigm"].get("config", {}):
@@ -270,10 +270,10 @@ def read_plan(path=DEFAULT_PLAN, *, allow_missing=False):
                             continue
                     file = (path.parent / value[6:]).resolve()
                     if not file.is_relative_to(path.parent):
-                        raise ValueError(f"{entry['id']}.{key} 文件不在方案目录中")
+                        raise ValueError(f"{entry['id']}.{key} 文件不在任务目录中")
                     config[key] = str(file)
     except (KeyError, TypeError, AttributeError) as exc:
-        raise ValueError(f"方案文件格式有误：{exc}") from exc
+        raise ValueError(f"任务文件格式有误：{exc}") from exc
     return data
 
 

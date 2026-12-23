@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
 from .home import table
 from .plots import Waveform
 from .storage.history import STATUS
-from .stimuli import is_correct, target_text
+from .stimuli import is_correct, outcome, target_text
 from .style import CENTER, GREEN, INK, MUTED, RED, elastic, label, panel
 from .values import compact
 
@@ -23,7 +23,7 @@ def clock(seconds):
 
 
 class RunView(QWidget):
-    def __init__(self):
+    def __init__(self, display=None):
         super().__init__()
         self.session = None
         self.shown_attempts = 0
@@ -61,7 +61,8 @@ class RunView(QWidget):
         head.addStretch()
         self.signal = elastic(label("", 12, MUTED))
         head.addWidget(self.signal, 1)
-        self.wave = Waveform()
+        self.wave = Waveform(display)
+        head.addWidget(self.wave.display.button())
         self.wave.hint = "实验开始后显示各通道信号"
         body.addWidget(self.wave, 1)
         middle.addWidget(box, 1)
@@ -167,9 +168,10 @@ class RunView(QWidget):
                 self.trials.setItem(number, col, cell)
             self.trials.scrollToBottom()
         self.shown_attempts = len(s.attempts)
-        scored = [right for a in s.attempts if a["status"] == "complete" and (right := is_correct(a)) is not None]
+        # A trial without a decision counts too, as in the statistics page.
+        scored = [result for a in s.attempts if a["valid"] and (result := outcome(a))] if s.classifies else []
         if scored:
-            self.score.setText(f"识别正确 {sum(scored)} / {len(scored)}")
+            self.score.setText(f"识别正确 {scored.count('correct')} / {len(scored)}")
 
     def show_paused(self, note):
         self.phase.setText(f"已暂停{GAP*2}·{GAP*2}{note}")

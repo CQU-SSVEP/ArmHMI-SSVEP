@@ -12,16 +12,16 @@ from .modules import ROOT
 def main():
     parser = argparse.ArgumentParser(description="离线闭环实验 · 文件与模拟信号")
     plans = parser.add_mutually_exclusive_group()
-    plans.add_argument("--plan", type=Path, help="实验配置 JSON 或方案目录")
-    plans.add_argument("--simulate", action="store_true", help="使用内置多通道模拟方案")
+    plans.add_argument("--plan", type=Path, help="实验配置 JSON 或任务目录")
+    plans.add_argument("--simulate", action="store_true", help="使用内置的多通道模拟信号任务")
     parser.add_argument("--file", type=Path, help="按目标拆分的 MAT 或已记录的 session.h5")
-    parser.add_argument("--trial", type=int, metavar="N", help="覆盖方案的试次编号，换文件时默认沿用原编号")
+    parser.add_argument("--trial", type=int, metavar="N", help="覆盖任务的试次编号，换文件时默认沿用原编号")
     parser.add_argument("--algorithm", help="算法目录名")
     parser.add_argument("--output", type=Path, default=ROOT.parent / "bci_runs")
     parser.add_argument("--export-plan", type=Path, help="导出到新目录，不运行实验")
     parser.add_argument("--include-signals", action="store_true", help="导出时复制外部回放信号")
     parser.add_argument("--check", action="store_true", help="仅检查信号与模块初始化，不回放或创建记录")
-    parser.add_argument("--headless", action="store_true", help="离屏运行整份方案一次，不打开仿真或外设")
+    parser.add_argument("--headless", action="store_true", help="离屏运行整份任务一次，不打开仿真或外设")
     parser.add_argument("--fast", action="store_true", help="加速回放，仅用于离屏验证")
     args = parser.parse_args()
     if args.include_signals and not args.export_plan:
@@ -42,7 +42,7 @@ def main():
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     if (args.file or args.trial) and "trials" in plan:
-        parser.error("多试次方案请在方案编辑器设置样本和试次")
+        parser.error("多试次任务请在“试次列表”中设置样本和试次")
     if args.file:
         plan["source"] = dict(file=str(args.file.resolve()), trial=plan["source"]["trial"])
     if args.trial:

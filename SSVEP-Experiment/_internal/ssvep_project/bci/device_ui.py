@@ -43,13 +43,13 @@ class DeviceSettings(QDialog):
         self.settings = deepcopy(settings)
         self.check = None
         self.last_check = None
-        self.setWindowTitle("设备设置")
+        self.setWindowTitle("系统设置")
         self.setMinimumWidth(500)
         main = QVBoxLayout(self)
         main.setContentsMargins(24, 20, 24, 20)
         main.setSpacing(10)
-        main.addWidget(label("设备设置", 16, INK, True))
-        main.addWidget(label("只保存在这台电脑上，不随方案迁移。", 13, MUTED))
+        main.addWidget(label("系统设置", 16, INK, True))
+        main.addWidget(label("只保存在这台电脑上，不随任务迁移。", 13, MUTED))
 
         form = self.group(main, "被试屏幕")
         self.screen = QComboBox()
@@ -78,7 +78,7 @@ class DeviceSettings(QDialog):
             self.arm.model().item(self.arm.findData("simulation")).setEnabled(False)
         self.arm.setCurrentIndex(max(0, self.arm.findData(settings["arm"]["output"] if ready else "off")))
         form.addRow("指令发往", self.arm)
-        note = ("仿真画面在实验开始时打开。指令来自方案中的“机械臂指令”反馈。" if ready else
+        note = ("仿真画面在实验开始时打开。指令来自任务中的“机械臂指令”反馈。" if ready else
                 "仿真机械臂需要 mujoco，当前环境未安装，暂时只能选“不发送”。")
         hint = label(note, 12, MUTED)
         hint.setWordWrap(True)

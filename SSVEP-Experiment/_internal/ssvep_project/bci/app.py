@@ -4,6 +4,7 @@ from copy import deepcopy
 from functools import partial
 import json
 import re
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -15,9 +16,13 @@ from PySide6.QtWidgets import (
     QMenu, QMessageBox, QPushButton, QSizePolicy, QSpinBox, QStackedWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from .arm import ArmOutput, simulation_ready
+from . import analysis as stats
+from .analysis_plots import percent
+from .analysis_view import AnalysisPage, person_tip
+from .arm import OUTPUTS, ArmOutput, simulation_ready
 from .components import NAMES
-from .device_ui import DeviceSettings, StartDialog, describe_screen, find_screen
+from .device_ui import MODES, DeviceSettings, StartDialog, describe_screen, find_screen
+from .devices.recorder import RecorderCheck
 from .tones import duration, tone_file
 from .modules import ROOT, Registry
 from .event_ui import MarkerEditor, RunMonitor, table
@@ -27,12 +32,12 @@ from .presentation import Participant, check_refresh
 from .session import HISTORY_LIMIT, Session, preflight
 from .module_editor import FieldEditor, groups, show_check
 from .history import History
-from .home import HomePage, NewPlanDialog, modified
+from .home import TEMPLATES, HomePage, Task, when
 from .local import read_local, remember_plan, save_local
 from .plan_editor import ComponentEditor, PlanEditor, source_name
 from .stimuli import by_frequency, entries, target_text
 from .stimulus_editor import StimulusEditor
-from .plots import Scores, Waveform
+from .plots import LiveDisplay, Scores, Waveform
 from .run_view import RunView
 from .devices.sources import source_kind
 from .storage.history import STATUS, recordings
@@ -45,13 +50,20 @@ from .plans import (BUILTIN_PLANS, DEFAULT_PLAN, SAMPLES, SCHEDULE, fit_signal, 
 
 CAPTION = 106
 GAP = "\u00a0"  # keeps a number and its unit on one line
-PAGES = {"home": 0, "plan": 1, "run": 2}
+LOW_SPACE = 5  # GB
+PAGES = {"home": 0, "plan": 1, "run": 2, "analysis": 3}
 ARM_MODULE = "arm_command"
 PLAN_HINT = "“试跑”检查一个试次，“开始实验”运行全部试次。数据都会自动保存到实验记录"
 
 
 def safe_name(text):
-    return re.sub(r'[\\/:*?"<>|]', "_", text).strip() or "新方案"
+    return re.sub(r'[\\/:*?"<>|]', "_", text).strip() or "新任务"
+
+
+def find_manual(root=ROOT):
+    """Beside the program after installation, in docs/manual in a source checkout."""
+    places = [folder / name for folder in root.parents[:4] for name in ("使用手册.pdf", "docs/manual/使用手册.pdf")]
+    return next((path for path in places if path.is_file()), None)
 
 
 def free_path(path):
@@ -63,7 +75,7 @@ def free_path(path):
 
 
 class Console(QMainWindow):
-    """One window, three pages. Plans are JSON files; this window is one way to edit them."""
+    """One window, four pages. Plans are JSON files; this window is one way to edit them."""
     def __init__(self, plan, output, headless=False, fast=False, plan_path=None, page="plan"):
         super().__init__()
         self.plan, self.output = plan, output
@@ -78,7 +90,9 @@ class Console(QMainWindow):
         self.local = read_local(output)
         self.arm = ArmOutput("off" if headless else self.local["arm"]["output"])
         self.sending_arm = False
-        self.recorder_result = None
+        self.recorder_result = self.recorder_check = None
+        self.from_template = self.page = ""
+        self.analysis_from = "home"
         self.plan_path = self.disk_plan = None
         self.pending_reload = False
         self.dirty = False
@@ -95,6 +109,7 @@ class Console(QMainWindow):
         self.participant.rated.connect(self.rate_fatigue)
         self.wheel_guard = WheelGuard(self)
         self.window_events = []
+        self.live_display = LiveDisplay(self)
         self.loading = True
         root = QWidget()
         root.setObjectName("root")
@@ -110,12 +125,13 @@ class Console(QMainWindow):
         layout.addWidget(self.build_status())
 
         self.bars.addWidget(self.build_home_bar())
-        self.home = HomePage()
+        self.home = HomePage(self.registry, read_plan)
         self.home.open_requested.connect(self.open_from_home)
-        self.home.new_requested.connect(self.new_plan)
+        self.home.start_requested.connect(self.start_from_home)
+        self.home.analysis_requested.connect(lambda name: self.open_analysis(plan=name))
+        self.home.template_requested.connect(self.new_from_template)
         self.home.browse_requested.connect(self.browse_plan)
         self.home.history_requested.connect(self.open_history)
-        self.home.devices_requested.connect(self.open_devices)
         self.pages.addWidget(self.home)
 
         self.bars.addWidget(self.build_plan_bar())
@@ -128,8 +144,12 @@ class Console(QMainWindow):
         self.pages.addWidget(plan_page)
 
         self.bars.addWidget(self.build_run_bar())
-        self.run_view = RunView()
+        self.run_view = RunView(self.live_display)
         self.pages.addWidget(self.run_view)
+        self.bars.addWidget(self.build_analysis_bar())
+        self.analysis = AnalysisPage(self.registry)
+        self.analysis.exportable.connect(self.csv_button.setEnabled)
+        self.pages.addWidget(self.analysis)
 
         self.timer = QTimer(self)
         self.timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -165,14 +185,36 @@ class Console(QMainWindow):
         row.addSpacing(6)
         row.addWidget(label("脑机实验平台", 15, INK, True))
         row.addStretch()
-        row.addWidget(button("实验记录", self.open_history))
-        row.addWidget(button("设备设置…", self.open_devices))
+        analyse = button("数据分析", self.open_analysis, symbol="chart")
+        analyse.setToolTip("正确率、频谱、波形，或用保存的信号重新解码")
+        row.addWidget(analyse)
+        settings = button("系统设置…", self.open_devices, symbol="settings")
+        settings.setToolTip("被试屏幕、机械臂和 Recorder。只需设置一次")
+        row.addWidget(settings)
+        self.manual_button = button("使用手册", self.open_manual, symbol="book")
+        self.manual_button.setVisible(find_manual() is not None)
+        row.addWidget(self.manual_button)
+        return bar
+
+    def build_analysis_bar(self):
+        bar, row = self.bar()
+        self.analysis_back = button("首页", self.leave_analysis)
+        row.addWidget(self.analysis_back)
+        row.addSpacing(6)
+        row.addWidget(divider(vertical=True))
+        row.addSpacing(6)
+        row.addWidget(label("数据分析", 14, INK, True))
+        row.addStretch()
+        self.csv_button = button("导出 CSV…", self.export_csv)
+        self.csv_button.setToolTip("把当前页的数据保存为表格，可用 Excel 打开")
+        self.csv_button.setEnabled(False)
+        row.addWidget(self.csv_button)
         return bar
 
     def build_plan_bar(self):
         bar, row = self.bar()
         self.home_button = button("首页", self.go_home)
-        self.home_button.setToolTip("回到首页：方案列表、本机设备和最近实验")
+        self.home_button.setToolTip("回到首页：实验任务、系统状态和最近实验")
         row.addWidget(self.home_button)
         row.addSpacing(6)
         row.addWidget(divider(vertical=True))
@@ -192,11 +234,11 @@ class Console(QMainWindow):
         menu = QMenu(self)
         self.save_action = menu.addAction("保存", self.save)
         self.save_as_action = menu.addAction("另存为…", self.save_as)
-        self.edit_file_action = menu.addAction("用文本编辑器打开方案文件", self.edit_file)
-        self.reveal_action = menu.addAction("打开方案所在文件夹", self.reveal)
+        self.edit_file_action = menu.addAction("用文本编辑器打开任务文件", self.edit_file)
+        self.reveal_action = menu.addAction("打开任务所在文件夹", self.reveal)
         menu.addSeparator()
         self.check_action = menu.addAction("实验前检查", self.check_plan)
-        self.export_action = menu.addAction("导出方案到其他电脑…", self.export_plan)
+        self.export_action = menu.addAction("导出任务到其他电脑…", self.export_plan)
         menu.addSeparator()
         self.history_action = menu.addAction("实验记录", self.open_history)
         self.monitor_action = menu.addAction("运行监测", self.show_monitor)
@@ -217,7 +259,7 @@ class Console(QMainWindow):
         self.marker_menu = menu.addMenu("添加标记")
         menu.addAction("运行监测", self.show_monitor)
         self.run_more = self.menu_button(menu)
-        self.back_button = button("返回方案", self.back_to_plan)
+        self.back_button = button("返回任务", self.back_to_plan)
         self.records_button = button("实验记录", self.open_history)
         self.next_button = button("下一名被试…", self.start_dialog, True, "play")
         for control in (self.pause_button, self.abort_button, self.run_more,
@@ -288,7 +330,7 @@ class Console(QMainWindow):
         return box
 
     def build_settings(self):
-        box, _, head, body = panel("方案设置")
+        box, _, head, body = panel("任务设置")
         box.setFixedWidth(296)
         head.addStretch()
         self.unsaved = label("已修改", 12, MUTED)
@@ -302,9 +344,9 @@ class Console(QMainWindow):
         self.form_layout.setSpacing(2)
         self.fields, self.blocks, self.groups, self.lines = {}, {}, {}, {}
 
-        self.begin("plan", "方案")
+        self.begin("plan", "任务")
         self.name_edit = QLineEdit()
-        self.name_edit.setAccessibleName("方案名称")
+        self.name_edit.setAccessibleName("任务名称")
         self.name_edit.textEdited.connect(self.rename)
         self.name_edit.editingFinished.connect(lambda: self.name_edit.setText(self.plan["name"]))
         self.setting("名称", self.name_edit)
@@ -447,7 +489,8 @@ class Console(QMainWindow):
         head.addWidget(self.state)
         self.clock = label("", 12, MUTED)
         head.addWidget(self.clock)
-        self.wave = Waveform()
+        self.wave = Waveform(self.live_display)
+        head.insertWidget(2, self.live_display.button())
         body.addWidget(self.wave, 1)
         column.addWidget(box, 5)
         row = QHBoxLayout()
@@ -566,12 +609,15 @@ class Console(QMainWindow):
         return self.plan_path in BUILTIN_PLANS
 
     def show_page(self, name):
-        self.page = name
+        came_from, self.page = self.page, name
         self.bars.setCurrentIndex(PAGES[name])
         self.pages.setCurrentIndex(PAGES[name])
         if name == "home":
-            self.refresh_home()
-            self.show_message("双击方案即可打开。实验数据保存在 " + str(self.output), str(self.output))
+            self.refresh_home(came_from in ("plan", "run"))
+            (self.home.plans if self.home.tasks else self.home.create).setFocus()
+            self.show_message("双击任务可修改设置。当前信号来自文件回放或模拟，实时采集尚未接入")
+        elif name == "analysis":
+            self.show_message("只读取实验记录，不会修改。数据来自 " + str(self.analysis.root), str(self.analysis.root))
         elif name == "plan" and not self.running and self.session is None:
             self.show_message(PLAN_HINT)
         self.update_title()
@@ -579,62 +625,177 @@ class Console(QMainWindow):
     def update_title(self):
         if self.page == "home":
             self.setWindowTitle("脑机实验平台")
+        elif self.page == "analysis":
+            self.setWindowTitle("数据分析 - 脑机实验平台")
         else:
             self.setWindowTitle(f"{self.plan['name']}{' *' if self.dirty else ''} - 脑机实验平台")
 
     def go_home(self):
-        if not self.running:
+        if not self.running and self.leave_ok():
+            self.analysis.cancel()
             self.show_page("home")
+
+    def leave_analysis(self):
+        """Back to where it was opened, so that a task being edited is still there."""
+        if self.analysis_from == "home":
+            self.go_home()
+        else:
+            self.analysis.cancel()
+            self.show_page(self.analysis_from)
+
+    def leave_ok(self, closing=False):
+        """Save unsaved work or give it up, before the home page, which shows saved tasks only, or before closing."""
+        if not self.dirty:
+            return True
+        box = QMessageBox(QMessageBox.Icon.Question, "未保存的任务", f"“{self.plan['name']}”有未保存的修改。", parent=self)
+        save = box.addButton("保存", QMessageBox.ButtonRole.AcceptRole)
+        leave = box.addButton("不保存", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is save:
+            if self.page == "analysis":
+                self.analysis.cancel()
+                self.show_page("plan")  # saving may ask for a name there
+            self.save()
+            return not self.dirty
+        if box.clickedButton() is not leave:
+            return False
+        if closing:
+            return True
+        try:
+            if self.plan_path and self.disk_plan is not None:
+                self.load(self.disk_plan, self.plan_path)
+            else:
+                self.load(read_plan(), DEFAULT_PLAN)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.show_message(str(exc), error=True)
+        return True
 
     def back_to_plan(self):
         self.run_over = False
         self.controls(False)
         self.show_page("plan")
 
-    def refresh_home(self):
-        rows, seen = [], set()
+    def refresh_home(self, choose_open=False):
+        """choose_open: select the task that was just open, else the selection stays."""
+        records, tasks, seen = recordings(self.output), [], set()
+        runs = {}
+        for record in records:
+            if not stats.is_test(record):
+                runs.setdefault(record.name, []).append(record)
         library = [*sorted(self.library.glob("*.json")), *sorted(self.library.glob("*/experiment.json"))]
-        for path, place in ([(p, "内置") for p in BUILTIN_PLANS] + [(p, "方案库") for p in library] +
-                            [(Path(p), "其他位置") for p in self.local["recent_plans"]]):
+        for path in [*library, *map(Path, self.local["recent_plans"])]:
             key = path.resolve()
-            if key in seen or not path.is_file():
-                continue
-            seen.add(key)
+            if key not in seen and path.is_file():
+                seen.add(key)
+                try:
+                    tasks.append(self.describe_task(str(key), read_plan(path, allow_missing=True), runs))
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    tasks.append(Task(str(key), path.stem, problem=f"无法读取：{exc}"))
+        # The task in use comes first: latest experiment, then the ones never run in file order.
+        latest = {name: max(r.date for r in found) for name, found in runs.items()}
+        tasks.sort(key=lambda task: latest.get(task.name, ""), reverse=True)
+        self.home.set_tasks(tasks, str(self.plan_path) if choose_open and self.plan_path else None)
+        self.refresh_status()
+        self.home.set_records(records[:30])
+
+    def describe_task(self, path, plan, runs):
+        timing, count = schedule(plan), len(trial_items(plan, self.registry))
+        algorithm = (plan["algorithm"] or {}).get("id")
+        spec = self.registry.entries.get(("algorithms", algorithm), {})
+        trials = f"{count} 个" + (f" × {timing['blocks']} 组" if timing["blocks"] > 1 else "")
+        order = "，随机顺序" if timing["shuffle"] and count > 1 else ""
+        facts = [("试次", trials + order), ("解码算法", self.module_name("algorithms", algorithm, "不解码"))]
+        if self.uses_arm(plan):
+            facts.append(("结果发往", OUTPUTS[self.local["arm"]["output"]]))
+        found = runs.get(plan["name"], [])
+        complete = [record for record in found if record.status == "complete"]
+        items = []
+        for record in complete:
             try:
-                plan = read_plan(path, allow_missing=True)
-                timing = schedule(plan)
-                count = len(trial_items(plan, self.registry))
-                trials = f"{count} 个" + (f" × {timing['blocks']} 组" if timing["blocks"] > 1 else "")
-                paradigm = (plan["paradigm"] or {}).get("id")
-                algorithm = (plan["algorithm"] or {}).get("id")
-                rows.append((str(key), plan["name"],
-                             self.module_name("paradigms", paradigm, "连续解码"), trials,
-                             self.module_name("algorithms", algorithm, "不解码"), place, modified(path), ""))
-            except (OSError, ValueError, KeyError, TypeError) as exc:
-                rows.append((str(key), path.stem, "—", "—", "—", place, modified(path), f"无法读取：{exc}"))
-        self.home.set_plans(rows)
-        if self.plan_path:
-            self.home.select_plan(str(self.plan_path))
-        self.home.set_devices(self.device_rows())
-        self.home.set_records(recordings(self.output)[:20])
+                items += stats.trials(record, self.registry, ends={})  # the times are not shown here
+            except (OSError, ValueError, KeyError, TypeError):
+                pass  # a damaged record is still listed under the latest experiments
+        summary = stats.summarize(items)
+        bars = [(name, one.accuracy, person_tip(name, one)) for name, one in
+                ((name, stats.summarize(group)) for name, group in stats.by_subject(items).items())
+                if one.accuracy is not None]
+        decodes = bool(algorithm) and spec.get("output") != "channels"
+        return Task(path, plan["name"], self.module_name("paradigms", (plan["paradigm"] or {}).get("id"), "连续解码"),
+                    trials, f"{len({record.subject for record in complete})} 人",
+                    percent(summary.accuracy) if summary.accuracy is not None or decodes else "不解码",
+                    when(max(record.date for record in found)) if found else "还没做过", len(found),
+                    plan=plan, facts=facts, bars=bars, mean=summary.accuracy,
+                    empty="完成正式实验后，这里显示各被试的正确率" if decodes else "这个任务不判定目标，没有正确率")
 
     def module_name(self, kind, key, empty):
         if not key:
             return empty
         return self.registry.entries.get((kind, key), {}).get("name", key)
 
-    def device_rows(self):
-        recorder = self.local["recorder"]
-        address = f"{recorder['host']}:{recorder['port']} · {recorder['channels']} 通道 · {recorder['rate']} Hz"
-        check = self.recorder_result
-        if check:
-            address += "\n" + check["message"]
+    def refresh_status(self):
+        """What this computer would use for an experiment now."""
+        show, display = self.home.set_status, self.local["display"]
+        screens = QApplication.screens()
+        screen = find_screen(display["screen"])
+        if display["mode"] == "off":
+            show("screen", "none", "不显示", "在系统设置中选择")
+        else:
+            number = f"显示器 {screens.index(screen) + 1} · " if len(screens) > 1 else ""
+            size = screen.size()
+            show("screen", "ok", number + MODES[display["mode"]],
+                 f"{size.width()} × {size.height()} · {screen.refreshRate():.0f} Hz", screen.name())
         arm = self.local["arm"]["output"]
-        missing = arm == "simulation" and not simulation_ready()
-        return [("被试屏幕", describe_screen(self.local), False),
-                ("机械臂", "仿真机械臂（未安装 mujoco，不会发送）" if missing else self.arm.describe(), missing),
-                ("Recorder", address, bool(check and not check["ok"])),
-                ("数据来源", "文件回放和模拟信号。实时采集尚未接入", False)]
+        if arm == "off":
+            show("arm", "none", "不发送", "在系统设置中选择")
+        elif arm == "simulation" and not simulation_ready():
+            show("arm", "warn", "仿真机械臂不可用", "没有安装 mujoco，不会发送")
+        else:
+            show("arm", "ok", OUTPUTS[arm].split("（")[0], "可以使用")
+        recorder, check = self.local["recorder"], self.recorder_result
+        address = f"{recorder['host']}:{recorder['port']}"
+        if self.recorder_check:
+            show("recorder", "none", "正在检查…", address)
+        elif check is None:
+            show("recorder", "none", "还没有检查", address, "检查 Recorder 是否在转发数据", "现在检查", self.check_recorder)
+        else:
+            show("recorder", "ok" if check["ok"] else "warn", "正在发送数据" if check["ok"] else "没有收到数据",
+                 address, check["message"], "重新检查", self.check_recorder)
+        try:
+            free = shutil.disk_usage(self.output if self.output.exists() else self.output.anchor).free / 1e9
+        except OSError as exc:
+            show("data", "warn", "无法读取数据文件夹", str(self.output), str(exc))
+        else:
+            space = f"{free:.0f} GB" if free >= 10 else f"{free:.1f} GB"
+            show("data", "ok" if free >= LOW_SPACE else "warn", ("可用空间 " if free >= LOW_SPACE else "空间不足，剩余 ") + space,
+                 str(self.output), str(self.output), "打开", self.open_output)
+
+    def check_recorder(self):
+        """Listen for a few seconds. Nothing is sent to Recorder."""
+        if self.recorder_check:
+            return
+        used = dict(self.local["recorder"])
+        self.recorder_check = RecorderCheck(used["host"], used["port"], used["channels"], used["rate"], parent=self)
+
+        def finished(result):
+            self.recorder_check.deleteLater()
+            self.recorder_check = None
+            if used == self.local["recorder"]:  # not after the address was changed
+                self.recorder_result = result
+            self.refresh_status()
+
+        self.recorder_check.finished.connect(finished)
+        self.recorder_check.start()
+        self.refresh_status()
+
+    def open_output(self):
+        self.output.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.output)))
+
+    def open_manual(self):
+        path = find_manual()
+        if path:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
     def open_devices(self):
         dialog = DeviceSettings(self.local, self)
@@ -643,7 +804,7 @@ class Console(QMainWindow):
             try:
                 save_local(self.output, settings)
             except (OSError, ValueError) as exc:
-                QMessageBox.warning(self, "无法保存设备设置", str(exc))
+                QMessageBox.warning(self, "无法保存系统设置", str(exc))
                 dialog.deleteLater()
                 return
             if settings["arm"]["output"] != self.arm.target and not self.headless:
@@ -653,7 +814,7 @@ class Console(QMainWindow):
                 self.recorder_result = None
             self.local = settings
             self.recorder_result = dialog.last_check or self.recorder_result
-            self.show_message("设备设置已保存在本机")
+            self.show_message("系统设置已保存在本机")
             self.refresh_destination(self.current_plan())
             self.refresh_settings(self.current_plan())
             if self.page == "home":
@@ -670,40 +831,47 @@ class Console(QMainWindow):
         except (OSError, ValueError):
             pass
 
-    def open_from_home(self, key):
+    def take_from_home(self, key):
         path = Path(key)
         if self.plan_path and path == self.plan_path:
-            self.show_page("plan")
-        elif self.discard_ok() and self.open_path(path):
+            return True
+        return self.discard_ok() and self.open_path(path)
+
+    def open_from_home(self, key):
+        if self.take_from_home(key):
             self.show_page("plan")
 
+    def start_from_home(self, key):
+        """Confirm and run a task without passing through its settings. A failed start shows them."""
+        if self.take_from_home(key) and self.start_dialog() and self.page == "home":
+            reason = self.path.text()
+            self.show_page("plan")
+            self.show_message(reason, reason, error=True)
+
     def browse_plan(self):
-        path, _ = QFileDialog.getOpenFileName(self, "打开实验方案", str(self.library), "实验方案 (*.json)")
+        path, _ = QFileDialog.getOpenFileName(self, "打开实验任务", str(self.library), "实验任务 (*.json)")
         if path:
             self.open_from_home(str(Path(path).resolve()))
 
-    def new_plan(self):
-        templates = []
-        for path in BUILTIN_PLANS:
-            try:
-                templates.append((read_plan(path)["name"], path))
-            except (OSError, ValueError):
-                pass
-        dialog = NewPlanDialog(templates, self)
-        if dialog.exec() and self.discard_ok():
-            name = dialog.name.text().strip() or dialog.template.currentText() + " · 副本"
-            try:
-                plan = read_plan(dialog.template.currentData())
-                plan["name"] = name
-                path = free_path(self.library / f"{safe_name(name)}.json")
-                save_plan(plan, path)
-            except (OSError, ValueError) as exc:
-                QMessageBox.warning(self, "无法新建方案", str(exc))
-            else:
-                if self.open_path(path):
-                    self.show_page("plan")
-                    self.show_message(f"已新建方案：{path}", str(path))
-        dialog.deleteLater()
+    def new_from_template(self, index):
+        """Open a copy without a file. The first save puts it into the library under its name."""
+        _, _, path, name = TEMPLATES[index]
+        if not self.discard_ok():
+            return
+        try:
+            plan = read_plan(path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "无法打开模板", str(exc))
+            return
+        plan["name"] = name
+        self.load(plan, dirty=True)
+        self.from_template = name
+        self.run_over = False
+        self.controls(False)
+        self.show_page("plan")
+        self.name_edit.setFocus()
+        self.name_edit.selectAll()
+        self.show_message("先起名字，再修改设置。点“试跑”检查一个试次，没有问题再保存")
 
     def load_draft(self, draft):
         """A replay from the records becomes an unsaved plan."""
@@ -811,6 +979,7 @@ class Console(QMainWindow):
         if not keep_drafts:
             self.module_edits = {}
             self.paradigm_drafts = {}
+            self.from_template = ""
             self.plan_path = Path(path).resolve() if path else None
             self.disk_plan = deepcopy(plan) if path else None
         if not same:
@@ -866,20 +1035,20 @@ class Console(QMainWindow):
         try:
             plan = read_plan(self.plan_path, allow_missing=True)
         except (OSError, ValueError) as exc:
-            self.show_message(f"方案文件已在外部修改，但暂时无法读取：{exc}", error=True)
+            self.show_message(f"任务文件已在外部修改，但暂时无法读取：{exc}", error=True)
             return
         if plan == self.disk_plan:
             return
         self.disk_plan = deepcopy(plan)
         if self.dirty and QMessageBox.question(
-                self, "方案文件已修改", "方案文件已在其他程序中修改。载入新版本会放弃界面上未保存的修改，要载入吗？",
+                self, "任务文件已修改", "任务文件已在其他程序中修改。载入新版本会放弃界面上未保存的修改，要载入吗？",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.Yes) != QMessageBox.StandardButton.Yes:
             return
         try:
             self.load(plan, self.plan_path)
         except (ValueError, KeyError, TypeError) as exc:
-            self.show_message(f"方案文件的修改有误，未载入：{exc}", error=True)
+            self.show_message(f"任务文件的修改有误，未载入：{exc}", error=True)
             return
         self.show_message(f"已载入外部修改：{self.plan_path.name}", str(self.plan_path))
 
@@ -979,7 +1148,7 @@ class Console(QMainWindow):
 
     def discard_ok(self):
         return not self.dirty or QMessageBox.question(
-            self, "未保存的方案", "切换方案将放弃当前更改，继续吗？",
+            self, "未保存的任务", "切换任务将放弃当前更改，继续吗？",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
 
@@ -993,10 +1162,10 @@ class Console(QMainWindow):
             self.load(plan, path, dirty=changed)
             self.remember(path)
             if changed:
-                self.show_message("已重新指定文件，确认无误后请保存方案")
+                self.show_message("已重新指定文件，确认无误后请保存任务")
             return True
         except (ValueError, KeyError, OSError, TypeError) as exc:
-            QMessageBox.warning(self, "无法打开方案", str(exc))
+            QMessageBox.warning(self, "无法打开任务", str(exc))
             return False
 
     def edit(self):
@@ -1067,14 +1236,14 @@ class Console(QMainWindow):
 
     def save_to(self, path, name=None):
         if path.resolve() in BUILTIN_PLANS:
-            raise ValueError("请另存为新文件，保留内置方案")
+            raise ValueError("请另存为新文件，保留内置任务")
         plan = self.current_plan()
         plan["name"] = name or plan["name"]
         validate(plan, self.registry)
         save_plan(plan, path)
         self.load(read_plan(path), path)
         self.remember(self.plan_path)
-        self.show_message(f"方案已保存：{path.name}", str(path))
+        self.show_message(f"任务已保存：{path.name}", str(path))
 
     def save(self):
         """Update the plan's own file. A built-in or new plan asks for a file name first."""
@@ -1086,7 +1255,20 @@ class Console(QMainWindow):
             except (OSError, ValueError) as exc:
                 QMessageBox.warning(self, "保存失败", str(exc))
             return
-        self.save_as()
+        if not self.from_template:
+            self.save_as()
+            return
+        name = self.current_plan()["name"].strip()
+        if not name or name == self.from_template:
+            self.name_edit.setFocus()
+            self.name_edit.selectAll()
+            self.show_message("请先给任务起个名字，再保存", error=True)
+            return
+        try:
+            self.library.mkdir(parents=True, exist_ok=True)
+            self.save_to(free_path(self.library / f"{safe_name(name)}.json"))
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "保存失败", str(exc))
 
     def save_as(self):
         if not self.ready():
@@ -1094,7 +1276,7 @@ class Console(QMainWindow):
         try:
             self.library.mkdir(parents=True, exist_ok=True)
             start = free_path(self.library / f"{safe_name(self.plan['name'])}.json")
-            path, _ = QFileDialog.getSaveFileName(self, "保存实验方案", str(start), "实验方案 (*.json)")
+            path, _ = QFileDialog.getSaveFileName(self, "保存实验任务", str(start), "实验任务 (*.json)")
             if path:
                 path = Path(path).resolve()
                 # A new file name is the new plan name unless the name was already changed here.
@@ -1109,7 +1291,7 @@ class Console(QMainWindow):
     def edit_file(self):
         if self.plan_path and not self.builtin:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.plan_path)))
-            self.show_message("方案文件保存后，这里会自动载入修改", str(self.plan_path))
+            self.show_message("任务文件保存后，这里会自动载入修改", str(self.plan_path))
 
     def reveal(self):
         if self.plan_path:
@@ -1120,16 +1302,35 @@ class Console(QMainWindow):
             return
         dialog = ExportDialog(self.current_plan(), self)
         if dialog.exec():
-            self.show_message(f"方案已导出：{dialog.path.parent}", str(dialog.path))
+            self.show_message(f"任务已导出：{dialog.path.parent}", str(dialog.path))
         dialog.deleteLater()
 
-    def open_history(self):
-        current = self.session.directory if self.session and self.session.done else None
+    def open_history(self, directory=None):
+        """directory: a run to show first, "" for the list, else the run that has just ended."""
+        ended = self.session.directory if self.session and self.session.done and directory != "" else None
+        current = Path(directory) if directory else ended
         dialog = History(self.output, self, selected=current)
         dialog.exec()
         dialog.deleteLater()
         if self.page == "home":
             self.refresh_home()
+
+    def open_analysis(self, selected=None, root=None, plan=None):
+        """selected: a run directory, or plan: a name to start with. Reading many recordings can take a moment."""
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            self.analysis.open(root or self.output, selected or None, plan)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if self.page != "analysis":
+            self.analysis_from = self.page
+            self.analysis_back.setText({"plan": "返回任务", "run": "返回实验"}.get(self.page, "首页"))
+        self.show_page("analysis")
+
+    def export_csv(self):
+        paths = self.analysis.export()
+        if paths:
+            self.show_message(f"已导出 {'、'.join(p.name for p in paths)} 到 {paths[0].parent}", str(paths[0].parent))
 
     # What is on screen
 
@@ -1160,9 +1361,9 @@ class Console(QMainWindow):
     def refresh_header(self):
         self.title.setText(self.plan["name"])
         if self.plan_path is None:
-            place = "未保存的方案"
+            place = "从模板新建，尚未保存" if self.from_template else "未保存的任务"
         elif self.builtin:
-            place = "内置方案，修改后会另存为新文件"
+            place = "内置任务，修改后会另存为新文件"
         else:
             place = str(self.plan_path)
         self.place.setText(place)
@@ -1179,7 +1380,7 @@ class Console(QMainWindow):
         elif self.uses_arm(plan):
             text = "离线回放，机械臂指令发往" + self.arm.describe()
         else:
-            text = "离线回放，本方案不发机械臂指令"
+            text = "离线回放，本任务不发机械臂指令"
         self.destination.setText(text)
 
     def uses_arm(self, plan):
@@ -1459,7 +1660,7 @@ class Console(QMainWindow):
         try:
             validate(plan, self.registry)
         except ValueError as exc:
-            QMessageBox.warning(self, "请检查方案", str(exc))
+            QMessageBox.warning(self, "请检查任务", str(exc))
             return
         dialog = StartDialog(self.experiment_facts(plan), self.can_flicker(plan), self)
         accepted = dialog.exec()
@@ -1467,6 +1668,7 @@ class Console(QMainWindow):
         dialog.deleteLater()
         if accepted:
             self.start("experiment", plan, subject, flicker)
+        return bool(accepted)
 
     def experiment_facts(self, plan):
         items, timing = trial_items(plan, self.registry), schedule(plan)
@@ -1474,7 +1676,7 @@ class Console(QMainWindow):
         order = "每组随机顺序" if timing["shuffle"] and len(items) > 1 else "按列表顺序"
         trials = (f"{len(items)} 个 × {timing['blocks']} 组 = {count} 个，{order}" if timing["blocks"] > 1
                   else f"{count} 个，{order}")
-        facts = [("方案", plan["name"] + ("（有未保存的修改，记录中会保存本次设置）" if self.dirty else "")),
+        facts = [("任务", plan["name"] + ("（有未保存的修改，记录中会保存本次设置）" if self.dirty else "")),
                  ("试次", trials)]
         if timing["blocks"] > 1 and timing["block_rest_s"]:
             facts.append(("组间休息", f"{timing['block_rest_s']:g} 秒"))
@@ -1654,7 +1856,7 @@ class Console(QMainWindow):
                 raise ValueError(f"被试画面绘制失败：{self.participant.error}")
             if self.show_participant and self.participant.flicker and self.participant.screen() != self.display_screen:
                 self.operate("pause")
-                self.show_message("被试屏幕已变化，刺激已暂停。请结束实验后在设备设置中重新选择显示器。", error=True)
+                self.show_message("被试屏幕已变化，刺激已暂停。请结束实验后在系统设置中重新选择显示器。", error=True)
                 return
             if self.fast:
                 cursor = s.next_tick()
@@ -1881,5 +2083,9 @@ class Console(QMainWindow):
                 event.ignore()
                 return
             self.stop()
+        if not self.headless and not self.leave_ok(closing=True):
+            event.ignore()
+            return
+        self.analysis.close_worker()
         self.arm.close()
         event.accept()

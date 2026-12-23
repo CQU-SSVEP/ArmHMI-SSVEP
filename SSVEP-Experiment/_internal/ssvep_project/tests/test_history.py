@@ -103,7 +103,7 @@ class HistoryTest(QtCase):
             np.testing.assert_array_equal(browser.plot.values, h5["raw_signal"][597:1109, 0])
         browser.category.setCurrentIndex(browser.category.findData("markers"))
         self.assertEqual(browser.items[0]["sample"], 469)
-        self.assertAlmostEqual(browser.plot.cursor, 38 / 294)
+        self.assertEqual((browser.plot.cursor, browser.plot.start), (469, 431))
         browser.category.setCurrentIndex(browser.category.findData("feedback"))
         self.assertEqual(browser.events.rowCount(), 2)
         self.assertEqual(browser.events.item(0, 2).text(), "1109")
@@ -144,7 +144,7 @@ class HistoryTest(QtCase):
         browser.overview()
         self.assertLessEqual(len(browser.plot.values), 2400)
         self.assertEqual(browser.events.currentRow(), -1)
-        self.assertIn("[0, 8960)", browser.interval.text())
+        self.assertIn("[0, 8960)", browser.view.interval.text())
 
     def test_unknown_algorithm_still_allows_signal_only_replay(self):
         path = finish(Session(self.sim, self.root))

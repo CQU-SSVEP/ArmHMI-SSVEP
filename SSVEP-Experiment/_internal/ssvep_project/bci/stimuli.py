@@ -111,7 +111,7 @@ def find_target(stimuli, item, annotations, custom):
     index = by_frequency(stimuli, hz)
     if index is None and custom:
         if any(s.hz is None for s in stimuli):
-            raise ValueError("信号没有标明类别。请改用模拟信号，或在方案文件的这一项加上 stimulus")
+            raise ValueError("信号没有标明类别。请改用模拟信号，或在任务文件的这一项加上 stimulus")
         if hz is not None:
             raise ValueError(f"信号的目标是 {hz:g} Hz，不在刺激列表中")
     return index
@@ -157,3 +157,12 @@ def is_correct(row):
     if name and isinstance(decision, str):
         return decision == name
     return None
+
+
+def outcome(row):
+    """'correct', 'wrong', or 'none' for a target the algorithm never answered. None without a target."""
+    right = is_correct(row)
+    if right is not None:
+        return "correct" if right else "wrong"
+    asked = row.get("target_hz") is not None or row.get("target")
+    return "none" if asked and row.get("decision") is None else None
