@@ -618,6 +618,49 @@ class HomeAndFileTest(QtCase):
             ui.go_home()
         self.assertEqual((ui.page, schedule(read_plan(path))["blocks"]), ("home", 2))
 
+    def test_unnamed_task_survives_the_analysis_page_and_closing(self):
+        ui = self.console()
+        ui.home.template_requested.emit(0)
+        ui.blocks_spin.setValue(3)
+        ui.open_analysis()
+        self.assertEqual(ui.analysis_back.text(), "返回任务")
+        ui.analysis_back.click()
+        self.assertEqual((ui.page, ui.dirty, schedule(ui.current_plan())["blocks"]), ("plan", True, 3))
+
+        def answer(role):
+            return patch.object(QMessageBox, "exec", lambda box: next(
+                b for b in box.buttons() if box.buttonRole(b) == role).click())
+
+        ui.open_analysis()
+        with answer(QMessageBox.ButtonRole.AcceptRole):
+            ui.go_home()  # it needs a name, so its page opens
+        self.assertEqual((ui.page, ui.dirty), ("plan", True))
+        ui.headless = False  # a batch run never asks
+        ui.show()
+        with answer(QMessageBox.ButtonRole.RejectRole):
+            self.assertFalse(ui.close())
+        self.assertTrue(ui.isVisible())
+        with answer(QMessageBox.ButtonRole.DestructiveRole):
+            self.assertTrue(ui.close())
+        ui.headless = True
+        self.assertEqual(schedule(ui.current_plan())["blocks"], 3)
+
+    def test_analysis_returns_to_a_finished_run(self):
+        path = self.task("预实验")
+        ui = self.console(read_plan(path), path, page="plan")
+        ui.start("experiment", ui.current_plan(), "S01")
+        self.finish(ui)
+        ui.open_analysis()
+        ui.open_analysis()  # opening it again keeps the way back
+        ui.analysis_back.click()
+        self.assertEqual((ui.page, ui.next_button.isHidden()), ("run", False))
+        ui.back_to_plan()
+        ui.go_home()
+        ui.open_analysis()
+        self.assertEqual(ui.analysis_back.text(), "首页")
+        ui.analysis_back.click()
+        self.assertEqual(ui.page, "home")
+
     def test_task_results_come_from_complete_experiments(self):
         path, other = self.task("三目标"), self.task("没做过")
         ui = self.console(read_plan(path), path, page="plan")

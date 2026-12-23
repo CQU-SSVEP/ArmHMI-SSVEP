@@ -50,7 +50,7 @@ def write(painter, rect, message, size, color=TEXT, fit=False):
         width = QFontMetricsF(font).horizontalAdvance(message)
         if width > rect.width():
             font.setPixelSize(max(6, int(font.pixelSize() * rect.width() / width)))
-    if font.pixelSize() * painter.worldTransform().m22() < 6:
+    if font.pixelSize() * abs(painter.worldTransform().determinant()) ** .5 < 6:  # also right for rotated text
         return  # unreadable in a small picture of the screen
     painter.setFont(font)
     painter.setPen(QColor(color))

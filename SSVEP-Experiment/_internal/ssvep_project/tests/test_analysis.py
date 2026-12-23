@@ -1,6 +1,7 @@
 """Statistics of saved recordings. They only read, and running an algorithm again repeats the experiment exactly."""
 from copy import deepcopy
 import csv
+from dataclasses import replace
 from math import log2
 import os
 from pathlib import Path
@@ -220,7 +221,81 @@ class AnalysisTest(QtCase):
             self.assertEqual(ui.run_view.score.text(), "识别正确 0 / 4")
             ui.close()
 
+    def test_replayed_targets_keep_their_names(self):
+        """A recording replayed without a stimulus list still puts correct trials on the diagonal."""
+        source = self.record(self.first)
+        draft = source.replay_plan(source.attempts[0], signal_only=True)
+        draft.update({key: source.plan[key] for key in ("algorithm", "window_s", "step_s")})
+        with TemporaryDirectory() as folder:
+            finish(Session(draft, Path(folder)))
+            items = analysis.trials(recordings(Path(folder))[0], self.registry)
+            rows, columns, counts = analysis.confusion(items)
+        self.assertEqual((items[0].outcome, rows, columns, counts.tolist()), ("correct", [items[0].target], rows, [[1]]))
+
+    def test_long_trials_are_shortened(self):
+        items = analysis.trials(self.record(self.first), self.registry)
+        full = analysis.spectrum(items, 9.25)
+        self.assertFalse(full.shortened)
+        with patch.object(analysis, "SEGMENT_LIMIT", 300 * len(full.channels)):
+            part = analysis.spectrum(items, 9.25)
+        self.assertTrue(part.shortened)
+        self.assertAlmostEqual(part.seconds, 300 / analysis.signal_info(items[0].record).rate)
+
+    def test_decoding_holds_one_instance_at_a_time(self):
+        record, held, most = self.record(self.first), [], []
+
+        class Once:
+            def __init__(self):
+                held.append(self)
+                most.append(len(held))
+
+            def predict(self, window):
+                return SimpleNamespace(decision=None)
+
+            def close(self):
+                held.remove(self)
+
+        real = self.registry.create
+        with patch.object(self.registry, "create", lambda kind, entry, info:
+                          Once() if kind == "algorithms" else real(kind, entry, info)):
+            analysis.decode(record, {"id": "fbscca"}, 2., .25, self.registry)
+        self.assertEqual((len(most), max(most), held), (8, 1, []))
+
     # The page
+
+    def test_page_keeps_the_exact_settings(self):
+        """Small steps and settings that a module does not declare are decoded as in the experiment."""
+        plan = directions((1,), window=2.125)
+        plan["step_s"] = .125
+        plan["algorithm"]["config"]["private"] = "kept"
+        with TemporaryDirectory() as folder:
+            finish(Session(plan, Path(folder), subject="S01"))
+            ui = Console(read_plan(SIMULATED_PLAN), Path(folder), headless=True, fast=True)
+            self.addCleanup(ui.close)
+            ui.open_analysis()
+            page = ui.analysis
+            page.tabs[3].click()
+            self.assertEqual((page.window_s.value(), page.step_s.value()), (2.125, .125))
+            self.assertEqual((page.window_s.text(), page.step_s.text()), ("2.125 s", "0.125 s"))
+            with patch("bci.analysis.decode", side_effect=RuntimeError) as run:
+                page.run_button.click()
+                self.finish_decoding(page)
+            self.assertEqual((run.call_args.args[1]["config"], run.call_args.args[2:4]),
+                             ({"threshold": .4, "confirmations": 3, "private": "kept"}, (2.125, .125)))
+            ui.close()
+
+    def test_electrode_is_found_by_name(self):
+        _, page = self.page()
+        page.tabs[1].click()
+        names = page.spectrum.channels
+        page.electrode.setCurrentIndex(page.electrode.findText(names[-1]))
+        shown = page.curve.y.copy()
+        page.spectrum = replace(page.spectrum, channels=names[::-1], power=page.spectrum.power[:, ::-1])
+        page.draw_spectrum()
+        np.testing.assert_array_equal(page.curve.y, shown)
+        page.spectrum = replace(page.spectrum, channels=names[:2], power=page.spectrum.power[:, :2])
+        page.draw_spectrum()
+        self.assertIn(names[-1], page.curve.empty)
 
     def page(self):
         ui = Console(read_plan(SIMULATED_PLAN), self.root, headless=True, fast=True)

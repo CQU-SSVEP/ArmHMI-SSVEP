@@ -17,6 +17,8 @@ from .stimuli import by_frequency, entries, is_correct, outcome, read_stimuli, t
 
 RESULTS = {"correct": "正确", "wrong": "错误", "none": "未判定"}
 UNDECIDED = "未判定"
+SEGMENT_LIMIT = 8_000_000  # values of one trial in a spectrum
+LONGEST = 200_000  # samples of one trial in a spectrum
 NEIGHBOURS = range(3, 7)  # outside the main lobe of a Hann window, in steps of 1 / duration
 
 
@@ -117,6 +119,8 @@ def trials(record, registry, rows=None, ends=None):
     rows = valid_rows(record) if rows is None else rows
     ends = decision_ends(record) if ends is None else ends
     rate = (record.snapshot.get("signal") or {}).get("rate")
+    # A replayed recording can name its targets in a task without a list. Answers use the same names.
+    asked = {round(row["target_hz"], 6): target_text(row) for row in rows if row.get("target_hz") is not None}
     result = []
     for row in rows:
         verdict = outcome(row) if scored else None
@@ -124,7 +128,11 @@ def trials(record, registry, rows=None, ends=None):
         if verdict and rate:
             end = ends.get(row.get("execution")) if row.get("decision") is not None else row["end"] - row["start"]
             seconds = (end - row.get("onset", 0)) / rate if type(end) is int else None
-        result.append(Trial(record, row, target_text(row), answer_text(record, row.get("decision")), verdict, seconds))
+        value = row.get("decision")
+        answer = asked.get(round(value, 6)) if type(value) in (int, float) else None
+        if verdict == "correct":
+            answer = target_text(row)
+        result.append(Trial(record, row, target_text(row), answer or answer_text(record, value), verdict, seconds))
     return result
 
 
@@ -192,6 +200,7 @@ class Spectrum:
     unit: str
     trials: int
     seconds: float
+    shortened: bool  # only the first part of long trials was used
     lines: tuple  # (frequency, signal-to-noise ratio in dB per channel, and of the channel mean)
 
     def amplitude(self, channel=None):
@@ -209,7 +218,7 @@ def spectrum(items, hz=None, average=False, harmonics=3):
         raise ValueError("没有可以分析的试次")
     first = signal_info(items[0].record)
     lengths = [t.row["end"] - t.row["start"] - t.row.get("onset", 0) for t in items]
-    length = min(lengths)
+    length = min(*lengths, LONGEST, SEGMENT_LIMIT // len(first.channels))
     if length < first.rate:
         raise ValueError("最短的试次不足 1 秒，无法计算频谱")
     taper = np.hanning(length + 1)[:-1, None]
@@ -252,7 +261,7 @@ def spectrum(items, hz=None, average=False, harmonics=3):
                 ratio = 10 * np.log10(table[0] / around)
             lines.append((f, tuple(float(x) if np.isfinite(x) else None for x in ratio)))
     return Spectrum(np.fft.rfftfreq(size, 1 / first.rate), total / count, first.channels, first.unit,
-                    len(items), length / first.rate, tuple(lines))
+                    len(items), length / first.rate, length < min(lengths), tuple(lines))
 
 
 # Decoding again
@@ -266,10 +275,13 @@ def decode(record, entry, window_s, step_s, registry, progress=lambda: None):
     entry = dict(entry, config={**entry.get("config", {}), "window_s": window_s})
     rows, ends = [], {}
     with ExitStack() as resources, h5py.File(record.h5, "r") as file:
+        current = resources.enter_context(ExitStack())
+
         def create():
+            current.close()  # one instance at a time, a model can be large
             module = registry.create("algorithms", entry, info)
             if callable(getattr(module, "close", None)):
-                resources.callback(module.close)
+                current.callback(module.close)
             return module
 
         paradigm = record.plan.get("paradigm")
@@ -282,6 +294,7 @@ def decode(record, entry, window_s, step_s, registry, progress=lambda: None):
             if algorithm is not None and callable(getattr(algorithm, "reset_trial", None)):
                 algorithm.reset_trial()
             else:
+                algorithm = None  # release the last one first
                 algorithm = create()
             total, end = saved["end"] - saved["start"], saved.get("onset", 0) + width
             if end > total:

@@ -1,5 +1,6 @@
 """Statistics of saved recordings: accuracy, spectrum, waveforms and decoding again. Never writes to a recording."""
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from pathlib import Path
 from threading import Event
 
@@ -70,6 +71,23 @@ def spin(value, low, high, unit, name, step=1., decimals=1):
     box.setKeyboardTracking(False)
     box.setAccessibleName(name)
     return box
+
+
+class Seconds(QDoubleSpinBox):
+    """As exact as a task file, without trailing zeros."""
+
+    def __init__(self, value, low, name, step):
+        super().__init__()
+        self.setDecimals(6)
+        self.setRange(low, 3600)
+        self.setSingleStep(step)
+        self.setValue(value)
+        self.setSuffix(" s")
+        self.setKeyboardTracking(False)
+        self.setAccessibleName(name)
+
+    def textFromValue(self, value):
+        return f"{value:.6f}".rstrip("0").rstrip(".")
 
 
 class AnalysisPage(QWidget):
@@ -282,8 +300,8 @@ class AnalysisPage(QWidget):
         self.algorithm = QComboBox()
         self.algorithm.setAccessibleName("解码算法")
         self.algorithm.currentIndexChanged.connect(self.list_parameters)
-        self.window_s = spin(2, .05, 60, " s", "窗长", .25, 2)
-        self.step_s = spin(.25, .01, 60, " s", "步长", .05, 2)
+        self.window_s = Seconds(2, .001, "窗长", .25)
+        self.step_s = Seconds(.25, .001, "步长", .05)
         self.form.addRow("解码算法", self.algorithm)
         self.form.addRow("窗长", self.window_s)
         self.form.addRow("步长", self.step_s)
@@ -464,7 +482,7 @@ class AnalysisPage(QWidget):
         except ERRORS:
             pass
         for control, entries in ((self.target, [*((n, n) for n in order), ("全部试次", EVERY)]),
-                                 (self.electrode, [("全部通道平均", None), *((n, i) for i, n in enumerate(channels))])):
+                                 (self.electrode, [("全部通道平均", None), *((n, n) for n in channels)])):
             if [control.itemText(i) for i in range(control.count())] == [name for name, _ in entries]:
                 continue
             keep = control.currentText()
@@ -502,13 +520,18 @@ class AnalysisPage(QWidget):
         if high <= low:
             self.curve.clear("频率上限应高于下限")
             return
-        index = self.electrode.currentData()
+        name = self.electrode.currentData()
+        if name is not None and name not in s.channels:
+            self.curve.clear(f"这个目标的试次没有通道 {name}")
+            self.curve_note.clear()
+            return
+        index = None if name is None else s.channels.index(name)
         lines = []
         for f, ratios in s.lines:
             ratio = ratios[-1 if index is None else index]
             lines.append((f, f"{f:g} Hz" + (f"  {ratio:.1f} dB" if ratio is not None else "")))
         self.curve.set_data(s.frequencies, s.amplitude(index), lines, s.unit, low, high)
-        note = f"{self.spectrum_records} 场记录，{self.spectrum_trials} 个试次，每段 {s.seconds:.2f} s，分辨率 {1 / s.seconds:.2f} Hz。"
+        note = f"{self.spectrum_records} 场记录，{self.spectrum_trials} 个试次，每段{'只取前' if s.shortened else ''} {s.seconds:.2f} s，分辨率 {1 / s.seconds:.2f} Hz。"
         if lines:
             note += "蓝色竖条是刺激频率及其倍频，dB 是它与两侧频率相比的信噪比，越高响应越明显。"
         self.curve_note.setText(note)
@@ -613,7 +636,9 @@ class AnalysisPage(QWidget):
                 self.note(field.error, True)
                 return
         key = self.algorithm.currentData()
-        entry = dict(id=key, config={field.control.objectName(): field.value for field in self.fields})
+        # Settings that the module does not declare stay as they were in the experiment.
+        config = deepcopy(self.saved.get("config") or {}) if self.saved.get("id") == key else {}
+        entry = dict(id=key, config={**config, **{field.control.objectName(): field.value for field in self.fields}})
         window, step, records = self.window_s.value(), self.step_s.value(), self.checked
         self.results.clear()
         self.failures = []

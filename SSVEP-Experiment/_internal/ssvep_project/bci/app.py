@@ -92,6 +92,7 @@ class Console(QMainWindow):
         self.sending_arm = False
         self.recorder_result = self.recorder_check = None
         self.from_template = self.page = ""
+        self.analysis_from = "home"
         self.plan_path = self.disk_plan = None
         self.pending_reload = False
         self.dirty = False
@@ -197,7 +198,8 @@ class Console(QMainWindow):
 
     def build_analysis_bar(self):
         bar, row = self.bar()
-        row.addWidget(button("首页", self.go_home))
+        self.analysis_back = button("首页", self.leave_analysis)
+        row.addWidget(self.analysis_back)
         row.addSpacing(6)
         row.addWidget(divider(vertical=True))
         row.addSpacing(6)
@@ -633,8 +635,16 @@ class Console(QMainWindow):
             self.analysis.cancel()
             self.show_page("home")
 
-    def leave_ok(self):
-        """Home shows saved tasks only, so unsaved work is saved or given up before going there."""
+    def leave_analysis(self):
+        """Back to where it was opened, so that a task being edited is still there."""
+        if self.analysis_from == "home":
+            self.go_home()
+        else:
+            self.analysis.cancel()
+            self.show_page(self.analysis_from)
+
+    def leave_ok(self, closing=False):
+        """Save unsaved work or give it up, before the home page, which shows saved tasks only, or before closing."""
         if not self.dirty:
             return True
         box = QMessageBox(QMessageBox.Icon.Question, "未保存的任务", f"“{self.plan['name']}”有未保存的修改。", parent=self)
@@ -643,10 +653,15 @@ class Console(QMainWindow):
         box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
         box.exec()
         if box.clickedButton() is save:
+            if self.page == "analysis":
+                self.analysis.cancel()
+                self.show_page("plan")  # saving may ask for a name there
             self.save()
             return not self.dirty
         if box.clickedButton() is not leave:
             return False
+        if closing:
+            return True
         try:
             if self.plan_path and self.disk_plan is not None:
                 self.load(self.disk_plan, self.plan_path)
@@ -1307,6 +1322,9 @@ class Console(QMainWindow):
             self.analysis.open(root or self.output, selected or None, plan)
         finally:
             QApplication.restoreOverrideCursor()
+        if self.page != "analysis":
+            self.analysis_from = self.page
+            self.analysis_back.setText({"plan": "返回任务", "run": "返回实验"}.get(self.page, "首页"))
         self.show_page("analysis")
 
     def export_csv(self):
@@ -2065,6 +2083,9 @@ class Console(QMainWindow):
                 event.ignore()
                 return
             self.stop()
+        if not self.headless and not self.leave_ok(closing=True):
+            event.ignore()
+            return
         self.analysis.close_worker()
         self.arm.close()
         event.accept()
